@@ -203,6 +203,9 @@ class Pick:
     note: str = ""
     patterns: tuple[str, ...] = ()
     license: str = ""  # only where the repository does not state it
+    # Much better but large: the standard wherever it fits without layer-by-layer offloading, even over an installed
+    # alternative. Not offered without a GPU, where it would take many minutes per picture.
+    upgrade: bool = False
 
 
 ONNX_SPEECH = (
@@ -212,6 +215,10 @@ ONNX_SPEECH = (
 QWEN = (r"[^/]+\.(json|txt|jinja)", r"model\.safetensors-\d+-of-\d+\.safetensors")
 SHAP_E = (r".*config\.json", r"tokenizer/.*", r"(prior|renderer|text_encoder|image_encoder)/.*fp16\.safetensors")
 PICKS = (
+    Pick("text-to-image", "Tongyi-MAI/Z-Image-Turbo", "", 6.15, "Photorealistic and detailed, follows long prompts, "
+         "writes short English and Chinese text in the picture", upgrade=True),
+    Pick("text-to-image", "Qwen/Qwen-Image", "", 20.4, "Best at text in pictures, posters and complex scenes; slow",
+         upgrade=True),
     Pick("text-to-image", "Lykon/dreamshaper-7", "", 0.86, "Fast, versatile, good at art and portraits"),
     Pick("image-to-image", "Lykon/dreamshaper-7", "", 0.86, "Redraws a picture in another style"),
     Pick("image-to-image", "timbrooks/instruct-pix2pix", "", 0.86, "Follows an edit command"),
@@ -280,10 +287,12 @@ def job(candidate: Candidate) -> str:
 def standards(candidates: list[Candidate], chosen: dict[str, str]) -> list[Candidate]:
     """Exactly one model per job, so the same request always meets the same workers.
 
-    The user's choice wins. Otherwise it is the first hand-picked model, or one of its hand-picked alternatives when
-    only that one is installed. A model that merely happens to be installed never becomes the standard by itself.
+    The user's choice wins. Otherwise it is an upgrade that runs well here, else the first hand-picked model, or one
+    of its hand-picked alternatives when only that one is installed. A model that merely happens to be installed never
+    becomes the standard by itself.
     """
     rank = {(p.repo, p.task): i for i, p in enumerate(PICKS)}
+    upgrades = {(p.repo, p.task) for p in PICKS if p.upgrade}
     jobs: dict[str, list[Candidate]] = {}
     for c in candidates:
         if c.mode:
@@ -292,7 +301,10 @@ def standards(candidates: list[Candidate], chosen: dict[str, str]) -> list[Candi
     for name, models in jobs.items():
         wanted = next((c for c in models if c.model_id == chosen.get(name)), None)
         picked = sorted((c for c in models if (c.model_id, c.task) in rank), key=lambda c: rank[c.model_id, c.task])
-        result.append(wanted or next((c for c in picked if c.installed), None) or (picked or models)[0])
+        better = [c for c in picked if (c.model_id, c.task) in upgrades and c.mode in ("full", "offload")]
+        plain = [c for c in picked if (c.model_id, c.task) not in upgrades]
+        result.append(wanted or next((c for c in better if c.installed), None) or next(iter(better), None)
+                      or next((c for c in plain if c.installed), None) or (plain or picked or models)[0])
     return result
 
 
@@ -310,6 +322,8 @@ def _info(repo: str) -> dict:
 
 
 def pick(item: Pick, hw: Hardware) -> Candidate | None:
+    if item.upgrade and hw.backend == "cpu":
+        return None
     try:
         info = _info(item.repo)
         revision, pipeline = info["sha"], item.pipeline
@@ -370,7 +384,7 @@ def discover(hw: Hardware, min_b: float, max_b: float, per_task: int = 6, refres
 
 
 def _catalog(hw: Hardware, min_b: float, max_b: float, per_task: int, refresh: bool) -> list[Candidate]:
-    key = f"6|{hw.backend}|{hw.budget_gb}|{min_b}|{max_b}|{per_task}"
+    key = f"7|{hw.backend}|{hw.budget_gb}|{min_b}|{max_b}|{per_task}"
     if not refresh and (cached := _read_cache(key, hw)):
         return cached
     try:

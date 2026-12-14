@@ -150,7 +150,9 @@ class Diffusion:
         accepted = inspect.signature(pipe.__call__).parameters
         total, emit = settings["num_inference_steps"], self.emit
         arguments = settings | {
-            "prompt": job["prompt"], "negative_prompt": job["negative_prompt"] or None,
+            "prompt": job["prompt"],
+            # True classifier-free guidance is off without a negative prompt; a blank one is the documented default.
+            "negative_prompt": job["negative_prompt"] or (" " if "true_cfg_scale" in settings else None),
             "generator": self.torch.Generator("cpu").manual_seed(job["seed"]),
             "decode_chunk_size": 4,  # Stable Video Diffusion decodes all frames at once otherwise
         }

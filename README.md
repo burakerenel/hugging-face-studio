@@ -203,6 +203,11 @@ request ──► smart model (cloud) ──► plan: steps and prompts
 There is **one standard model per job**, so the same request always meets the same workers. Change it under **Models**
 and it stays changed. Name another model in your request and that one may be used too.
 
+Pictures follow the hardware. Where it runs at full speed, [Z-Image Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo)
+draws them: about 23 GB of memory, so a Mac with 48 GB or more, or an NVIDIA card with 16 GB or more. Macs with 96 GB
+or more can also use [Qwen-Image](https://huggingface.co/Qwen/Qwen-Image), best at text in pictures. Smaller machines
+keep DreamShaper. Both large models are Apache-2.0.
+
 Models are found by parameter count, then every part is measured from its safetensors files, because the parameter count
 covers only the main network. Only public models that fit your machine and use a known pipeline are offered. On NVIDIA
 cards, models that exceed the video memory can still run by offloading to RAM, more slowly. Pickle files and custom

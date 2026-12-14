@@ -19,6 +19,7 @@ class Spec:
     lcm: str = ""  # LoRA that cuts the number of steps for the fast settings
     params: tuple[str, ...] = field(default=())  # further Step fields the engine understands
     hint: str = ""
+    true_cfg: bool = False  # guidance goes to true_cfg_scale, which works only with a negative prompt
 
 
 T2I, I2I, T2V, I2V = "text-to-image", "image-to-image", "text-to-video", "image-to-video"
@@ -51,6 +52,10 @@ SPECS: dict[str, Spec] = {
         hint="natural language; for image-to-image give an instruction",
     ),
     "ZImagePipeline": Spec({T2I: "ZImagePipeline"}, steps=9, guidance=0.0, params=PIXELS, hint="natural language"),
+    "QwenImagePipeline": Spec(
+        {T2I: "QwenImagePipeline"}, steps=50, guidance=4.0, params=PIXELS, true_cfg=True,
+        hint="natural language, as detailed as you like; put words to be written in the picture in quotes",
+    ),
     "PixArtSigmaPipeline": Spec({T2I: "PixArtSigmaPipeline"}, steps=20, guidance=4.5, params=PIXELS),
     "SanaPipeline": Spec({T2I: "SanaPipeline"}, steps=20, guidance=4.5, params=PIXELS),
     "WanPipeline": Spec(
@@ -208,6 +213,8 @@ def call_settings(step: Step, candidate: Candidate, speed: str = "balanced") -> 
             largest = max(out["width"], out["height"])
             if largest > 768:
                 out |= {k: _size(round(out[k] * 768 / largest)) for k in ("width", "height")}
+    if spec.true_cfg:
+        out["true_cfg_scale"] = out.pop("guidance_scale")
     if step.task == I2I:
         out["strength"] = _clamp(_or(step.strength, 0.55), 0.1, 0.95)
     if step.task == V2V:

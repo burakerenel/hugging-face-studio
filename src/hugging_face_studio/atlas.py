@@ -84,7 +84,7 @@ EXTRA = {
     "StableDiffusionPipeline": 0.5, "StableDiffusionXLPipeline": 2.0, "StableDiffusionInstructPix2PixPipeline": 0.5,
     "StableDiffusion3Pipeline": 11.5, "FluxPipeline": 10.0, "PixArtSigmaPipeline": 9.7, "SanaPipeline": 5.5,
     "WanPipeline": 11.5, "WanImageToVideoPipeline": 13.0, "LTXPipeline": 10.5, "CogVideoXPipeline": 10.0,
-    "ZImagePipeline": 8.2, "Flux2KleinPipeline": 8.4, "StableVideoDiffusionPipeline": 1.5,
+    "ZImagePipeline": 8.2, "Flux2KleinPipeline": 8.4, "QwenImagePipeline": 16.9, "StableVideoDiffusionPipeline": 1.5,
 }
 MADE = ("text-to-image", "image-to-image", "text-to-video", "image-to-video", "unconditional-image-generation")
 # Models that make pictures are left out when they are about nudity; so are styles that copy a person.
