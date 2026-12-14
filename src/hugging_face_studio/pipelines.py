@@ -1,9 +1,35 @@
 """What the app knows about each supported engine: defaults, hints and memory needs."""
 
+import math
 from dataclasses import dataclass, field
 
 from .hardware import Hardware
 from .schema import Candidate, Step
+
+
+@dataclass(frozen=True)
+class Speedup:
+    """A LoRA that cuts the number of steps for the fast and balanced settings."""
+
+    repo: str
+    files: tuple[str, str] = ("pytorch_lora_weights.safetensors",) * 2  # for fast, for balanced
+    steps: tuple[int, int] = (4, 8)
+    guidance: float = 1.5
+    scheduler: str = "LCMScheduler"
+    schedule: tuple[tuple[str, object], ...] = ()  # scheduler settings that differ from the model's own
+
+    def file(self, speed: str) -> str:
+        return self.files[speed != "fast"]
+
+
+LOG3 = math.log(3)  # the shift Qwen-Image-Lightning was distilled with
+LIGHTNING = Speedup(
+    "lightx2v/Qwen-Image-Lightning",
+    ("Qwen-Image-Lightning-4steps-V2.0-bf16.safetensors", "Qwen-Image-Lightning-8steps-V2.0-bf16.safetensors"),
+    guidance=1.0, scheduler="FlowMatchEulerDiscreteScheduler",
+    schedule=(("base_shift", LOG3), ("max_shift", LOG3), ("shift_terminal", None)),
+)
+STYLE_SCALE = 0.9  # how strongly a drawing style shows unless the smart model asks for more or less
 
 
 @dataclass(frozen=True)
@@ -16,7 +42,7 @@ class Spec:
     fps: int = 0
     max_frames: int = 0
     frame_step: int = 1  # valid frame counts are k * frame_step + 1 (or any when 1)
-    lcm: str = ""  # LoRA that cuts the number of steps for the fast settings
+    speedup: Speedup | None = None
     params: tuple[str, ...] = field(default=())  # further Step fields the engine understands
     hint: str = ""
     true_cfg: bool = False  # guidance goes to true_cfg_scale, which works only with a negative prompt
@@ -37,13 +63,13 @@ PIXELS = ("width", "height")
 SPECS: dict[str, Spec] = {
     "StableDiffusionPipeline": Spec(
         {T2I: "StableDiffusionPipeline", I2I: "StableDiffusionImg2ImgPipeline"}, "float16", 512, 25, 7.0,
-        lcm="latent-consistency/lcm-lora-sdv1-5", params=PIXELS,
+        speedup=Speedup("latent-consistency/lcm-lora-sdv1-5"), params=PIXELS,
         hint="512x512 or 512x768; comma-separated tags, under 75 tokens. For image-to-image describe the whole "
              "new picture, strength 0.4-0.7",
     ),
     "StableDiffusionXLPipeline": Spec(
-        {T2I: "StableDiffusionXLPipeline"}, "float16", 1024, 28, 6.0, lcm="latent-consistency/lcm-lora-sdxl",
-        params=PIXELS, hint="1024x1024 (sdxl-turbo: 512); prompt under 75 tokens",
+        {T2I: "StableDiffusionXLPipeline"}, "float16", 1024, 28, 6.0, params=PIXELS,
+        speedup=Speedup("latent-consistency/lcm-lora-sdxl"), hint="1024x1024 (sdxl-turbo: 512); prompt under 75 tokens",
     ),
     "StableDiffusionInstructPix2PixPipeline": Spec(
         {I2I: "StableDiffusionInstructPix2PixPipeline"}, "float16", 512, 20, 7.5,
@@ -58,7 +84,7 @@ SPECS: dict[str, Spec] = {
     "ZImagePipeline": Spec({T2I: "ZImagePipeline"}, steps=9, guidance=0.0, params=PIXELS, working_gb=BIG_DECODE_GB,
                            hint="natural language"),
     "QwenImagePipeline": Spec(
-        {T2I: "QwenImagePipeline"}, steps=50, guidance=4.0, params=PIXELS, true_cfg=True,
+        {T2I: "QwenImagePipeline"}, steps=50, guidance=4.0, params=PIXELS, true_cfg=True, speedup=LIGHTNING,
         working_gb=BIG_DECODE_GB,  # not measured; same size and a VAE of the same kind
         hint="natural language, as detailed as you like; put words to be written in the picture in quotes",
     ),
@@ -180,9 +206,16 @@ def video_frames(spec: Spec, seconds: float, fps: int) -> tuple[int, int]:
     return frames, max(1, round(frames / seconds))
 
 
-def uses_lcm(candidate: Candidate, speed: str) -> bool:
+def speedup(candidate: Candidate, speed: str) -> Speedup | None:
+    """The step-saving LoRA for these settings, unless the model is distilled already."""
     distilled = any(word in candidate.model_id.lower() for word in TURBO)
-    return bool(SPECS[candidate.pipeline].lcm) and speed != "best" and not distilled
+    fast = SPECS[candidate.pipeline].speedup
+    return fast if fast and speed != "best" and not distilled else None
+
+
+def is_style(candidate: Candidate) -> bool:
+    """A drawing style: a LoRA on top of a model that draws pictures (see atlas.py)."""
+    return "style" in candidate.components
 
 
 def call_settings(step: Step, candidate: Candidate, speed: str = "balanced") -> dict:
@@ -201,8 +234,8 @@ def call_settings(step: Step, candidate: Candidate, speed: str = "balanced") -> 
     out["num_inference_steps"] = _clamp(step.inference_steps or spec.steps, 1, 60)
     out["guidance_scale"] = float(_clamp(_or(step.guidance_scale, spec.guidance), 0.0, 20.0))
     name = candidate.model_id.lower()
-    if uses_lcm(candidate, speed):
-        out |= {"num_inference_steps": 4 if speed == "fast" else 8, "guidance_scale": 1.5}
+    if fast := speedup(candidate, speed):
+        out |= {"num_inference_steps": fast.steps[speed != "fast"], "guidance_scale": fast.guidance}
     elif candidate.pipeline == ANIMATEDIFF or spec.steps <= 9:
         out |= {"num_inference_steps": spec.steps, "guidance_scale": spec.guidance}  # fixed by the distillation
     elif any(word in name for word in TURBO):
@@ -223,6 +256,8 @@ def call_settings(step: Step, candidate: Candidate, speed: str = "balanced") -> 
                 out |= {k: _size(round(out[k] * 768 / largest)) for k in ("width", "height")}
     if spec.true_cfg:
         out["true_cfg_scale"] = out.pop("guidance_scale")
+    if is_style(candidate):
+        out["lora_scale"] = float(_clamp(_or(step.lora_scale, STYLE_SCALE), 0.0, 2.0))
     if step.task == I2I:
         out["strength"] = _clamp(_or(step.strength, 0.55), 0.1, 0.95)
     if step.task == V2V:

@@ -99,8 +99,8 @@ def list_models(
 @server.tool(annotations=SEARCHES, structured_output=False)
 def search_hugging_face(
     words: Annotated[str, Field(description="Search words, or empty for the most popular")] = "",
-    kind: Annotated[str, Field(description="Hugging Face task such as image-classification; style-sd or style-xl for "
-                                           "drawing styles; empty for all")] = "",
+    kind: Annotated[str, Field(description="Hugging Face task such as image-classification; style-sd, style-xl, "
+                                           "style-zimage or style-qwen for drawing styles; empty for all")] = "",
     only_runnable: Annotated[bool, Field(description="Leave out models this computer cannot run")] = True,
 ) -> str:
     """Search all public models on Hugging Face and see which of them run on this computer."""
