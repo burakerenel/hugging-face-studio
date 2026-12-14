@@ -31,3 +31,10 @@ jobs:
         run: |
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
           gh release upload "$TAG" dist/*.dmg --clobber
+      - name: Explain the macOS warning in the release notes, once
+        run: |
+          gh release view "$TAG" --json body -q .body > notes.md
+          if ! grep -q "Open Anyway" notes.md; then
+            printf '\n' >> notes.md && cat scripts/macos/release-note.md >> notes.md
+            gh release edit "$TAG" --notes-file notes.md
+          fi
