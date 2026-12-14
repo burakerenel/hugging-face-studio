@@ -27,8 +27,11 @@ BASES = {
          "stabilityai/stable-diffusion-xl-base-1.0", {"unet": 5.1, "rest": 2.0}),
     ZIMAGE: ("Tongyi-MAI/Z-Image-Turbo", "ZImagePipeline", "Tongyi-MAI/Z-Image-Turbo",
              {"transformer": 12.3, "rest": 8.2}),
-    QWEN: ("Qwen/Qwen-Image", "QwenImagePipeline", "Qwen/Qwen-Image", {"transformer": 40.9, "rest": 16.8}),
+    QWEN: ("Qwen/Qwen-Image", "QwenImagePipeline", "Qwen/Qwen-Image", {"transformer": 40.9, "rest": 16.9}),
 }
+# Styles for Z-Image Turbo say so in their name; that alone does not make them step-saving helpers.
+BASE_NAMES = {style: re.compile("[-_ ]?".join(map(re.escape, re.split(r"[-_ ]", base[0].split("/")[-1]))), re.I)
+              for style, base in BASES.items()}
 
 
 @dataclass(frozen=True)
@@ -163,9 +166,7 @@ def judge(model: dict, hw: Hardware, style: str = "") -> Found | None:
         return Found(**facts, why=why)
 
     if style:
-        # Styles for Z-Image Turbo say so in their name; that alone does not make them step-saving helpers.
-        base = "[-_ ]?".join(map(re.escape, re.split(r"[-_ ]", BASES[style][0].split("/")[-1])))
-        name = re.sub(base, "", f"{model['id']} {card.get('instance_prompt') or ''}", flags=re.I)
+        name = BASE_NAMES[style].sub("", f"{model['id']} {card.get('instance_prompt') or ''}")
         root = [f for f in files if "/" not in f]
         if len(root) != 1 or NOT_STYLE.search(name) or not STYLE.search(name):
             return None  # several files, a helper network, or the likeness of somebody
@@ -355,7 +356,7 @@ def lucky(hw: Hardware, seen: set[str] = frozenset(), say: Callable[[int], None]
 
 def tag_of(candidate: Candidate) -> str:
     """The Hugging Face name of what a model does."""
-    if len(candidate.downloads) == 2 and candidate.task == "text-to-image":
+    if pipelines.is_style(candidate):
         return next((tag for tag, base in BASES.items() if base[1] == candidate.pipeline), SD)
     other = {"speech-recognition": "automatic-speech-recognition", "text-to-music": "text-to-audio",
              "image-upscale": "image-to-image"}

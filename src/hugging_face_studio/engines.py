@@ -74,6 +74,7 @@ class Diffusion:
         import diffusers
 
         self.torch, self.device, self.emit = torch, device, emit
+        self.scale = None  # strength of the drawing style last set
         dtype = torch.float32 if device == "cpu" else getattr(torch, job["dtype"])
         if job["pipeline"] == ANIMATEDIFF:
             self.pipe = pipe = self._animatediff(folders, dtype)
@@ -142,8 +143,10 @@ class Diffusion:
 
         pipe, settings = self.pipe, dict(job["settings"])
         fps, smooth = settings.pop("fps", None), settings.pop("smooth", False)
-        if (scale := settings.pop("lora_scale", None)) is not None and job.get("style"):
+        scale = settings.pop("lora_scale", None)
+        if job.get("style") and scale is not None and scale != self.scale:
             pipe.set_adapters(["style"], [scale])
+            self.scale = scale
         if job["loader"] == ANIMATEDIFF:
             # The module was trained on 16 frames; slide a window over longer clips.
             if settings["num_frames"] > 16:

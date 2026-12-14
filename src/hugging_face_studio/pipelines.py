@@ -21,6 +21,9 @@ class Speedup:
     def file(self, speed: str) -> str:
         return self.files[speed != "fast"]
 
+    def steps_for(self, speed: str) -> int:
+        return self.steps[speed != "fast"]
+
 
 LOG3 = math.log(3)  # the shift Qwen-Image-Lightning was distilled with
 LIGHTNING = Speedup(
@@ -235,7 +238,7 @@ def call_settings(step: Step, candidate: Candidate, speed: str = "balanced") -> 
     out["guidance_scale"] = float(_clamp(_or(step.guidance_scale, spec.guidance), 0.0, 20.0))
     name = candidate.model_id.lower()
     if fast := speedup(candidate, speed):
-        out |= {"num_inference_steps": fast.steps[speed != "fast"], "guidance_scale": fast.guidance}
+        out |= {"num_inference_steps": fast.steps_for(speed), "guidance_scale": fast.guidance}
     elif candidate.pipeline == ANIMATEDIFF or spec.steps <= 9:
         out |= {"num_inference_steps": spec.steps, "guidance_scale": spec.guidance}  # fixed by the distillation
     elif any(word in name for word in TURBO):

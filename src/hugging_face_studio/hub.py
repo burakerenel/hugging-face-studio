@@ -311,9 +311,11 @@ def standards(candidates: list[Candidate], chosen: dict[str, str]) -> list[Candi
 def offered(candidates: list[Candidate], standard: list[Candidate], request: str) -> list[Candidate]:
     """The standard models and the drawing styles the user added, plus any other that the request mentions by name."""
     text = request.lower()
-    named = [c for c in candidates if c.mode and c not in standard
-             and (is_style(c) or c.model_id.lower() in text or c.model_id.split("/")[-1].lower() in text)]
-    return [*standard, *named]
+    rest = [c for c in candidates if c.mode and c not in standard]
+    styles = [c for c in rest if is_style(c)]
+    named = [c for c in rest if c not in styles
+             and (c.model_id.lower() in text or c.model_id.split("/")[-1].lower() in text)]
+    return [*standard, *styles, *named]
 
 
 @lru_cache(maxsize=64)

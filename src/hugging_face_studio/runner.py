@@ -172,7 +172,7 @@ def downloads_for(candidate: Candidate, speed: str) -> list[Download]:
 
 def style_of(candidate: Candidate) -> str:
     """The file with a drawing style on top of a model that draws, if any."""
-    if candidate.task != "text-to-image" or len(candidate.downloads) != 2:
+    if not pipelines.is_style(candidate):
         return ""
     return next(iter(candidate.downloads[1].files))
 
