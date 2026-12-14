@@ -96,7 +96,7 @@ Os computadores conectados recebem apenas os arquivos e prompts das etapas que e
 
 ## Situação
 
-Versão inicial, testada em um Apple M3 com 16 GB. Windows e placas NVIDIA ainda não foram testados em equipamentos reais. A interface está em inglês e turco. O uso de vários computadores só foi testado até agora entre processos separados em um único Mac.
+Versão inicial, testada em um Apple M3 com 16 GB. A instalação e a abertura do app também funcionam no Windows 11 com uma NVIDIA GTX 1650 Ti (4 GB), onde o instalador escolheu a versão CUDA do PyTorch. A geração no Windows e com placas NVIDIA ainda não foi testada. A interface está em inglês e turco. O uso de vários computadores só foi testado até agora entre processos separados em um único Mac.
 
 ## Licença
 

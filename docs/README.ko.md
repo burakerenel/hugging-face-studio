@@ -96,7 +96,7 @@ python3 scripts/install.py        # Windows: py scripts\install.py
 
 ## 현재 상태
 
-초기 버전이며 16GB Apple M3에서 테스트했습니다. Windows와 NVIDIA GPU는 아직 실제 기기에서 테스트하지 않았습니다. 화면은 영어와 튀르키예어로 제공됩니다. 여러 대의 컴퓨터를 사용하는 기능은 아직 Mac 한 대의 개별 프로세스 사이에서만 테스트했습니다.
+초기 버전이며 16GB Apple M3에서 테스트했습니다. 설치와 실행은 NVIDIA GTX 1650 Ti(4GB)가 있는 Windows 11에서도 확인했으며, 설치 스크립트가 CUDA 버전의 PyTorch를 선택했습니다. Windows와 NVIDIA GPU에서의 생성은 아직 테스트하지 않았습니다. 화면은 영어와 튀르키예어로 제공됩니다. 여러 대의 컴퓨터를 사용하는 기능은 아직 Mac 한 대의 개별 프로세스 사이에서만 테스트했습니다.
 
 ## 라이선스
 

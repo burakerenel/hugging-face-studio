@@ -201,8 +201,9 @@ request. Enter `burakerenel/hugging-face-studio` under Settings to receive updat
 
 ## Status
 
-Early version, tested on an Apple M3 with 16 GB. Windows and NVIDIA GPUs have not been tested on real machines yet;
-reports are welcome. Work across computers has so far been tested between separate processes on one Mac only. The interface is in English and Turkish.
+Early version, tested on an Apple M3 with 16 GB. Installing and starting the app also work on
+Windows 11 with an NVIDIA GTX 1650 Ti (4 GB), where the installer picked the CUDA build of PyTorch. Making things on
+Windows and NVIDIA GPUs has not been tested yet; reports are welcome. Work across computers has so far been tested between separate processes on one Mac only. The interface is in English and Turkish.
 
 ## Development
 

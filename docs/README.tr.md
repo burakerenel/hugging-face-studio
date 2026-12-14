@@ -96,7 +96,7 @@ Bağladığın yardımcı bilgisayarlara yalnızca onların yapacağı adımlar�
 
 ## Durum
 
-Erken sürüm. 16 GB bellekli Apple M3 üzerinde denendi. Windows ve NVIDIA kartlar henüz gerçek cihazda denenmedi. Arayüz Türkçe ve İngilizce. Yardımcı bilgisayar bağlantısı şimdilik tek bir Mac üzerinde, ayrı süreçler arasında denendi.
+Erken sürüm. 16 GB bellekli Apple M3 üzerinde denendi. Kurulum ve açılış, NVIDIA GTX 1650 Ti (4 GB) kartlı Windows 11'de de çalışıyor; kurulum betiği PyTorch'un CUDA sürümünü seçti. Windows ve NVIDIA kartlarda üretim henüz denenmedi. Arayüz Türkçe ve İngilizce. Yardımcı bilgisayar bağlantısı şimdilik tek bir Mac üzerinde, ayrı süreçler arasında denendi.
 
 ## Lisans
 

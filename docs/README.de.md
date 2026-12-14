@@ -96,7 +96,7 @@ Verbundene Computer erhalten nur die Dateien und Prompts der Schritte, die sie a
 
 ## Stand
 
-Frühe Version, getestet auf einem Apple M3 mit 16 GB. Windows und NVIDIA-Karten sind noch nicht auf echten Geräten getestet. Die Oberfläche gibt es auf Englisch und Türkisch. Die Zusammenarbeit mehrerer Computer wurde bisher nur mit getrennten Prozessen auf einem Mac getestet.
+Frühe Version, getestet auf einem Apple M3 mit 16 GB. Installation und Start funktionieren auch unter Windows 11 mit einer NVIDIA GTX 1650 Ti (4 GB); das Installationsskript hat dort die CUDA-Version von PyTorch gewählt. Das Erzeugen von Inhalten unter Windows und mit NVIDIA-Karten ist noch nicht getestet. Die Oberfläche gibt es auf Englisch und Türkisch. Die Zusammenarbeit mehrerer Computer wurde bisher nur mit getrennten Prozessen auf einem Mac getestet.
 
 ## Lizenz
 

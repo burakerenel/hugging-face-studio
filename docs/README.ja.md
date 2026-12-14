@@ -96,7 +96,7 @@ python3 scripts/install.py        # Windows: py scripts\install.py
 
 ## 開発状況
 
-初期バージョンです。16 GB の Apple M3 で動作を確認しています。Windows と NVIDIA GPU の実機では未検証です。画面表示は英語とトルコ語です。複数のコンピューターでの動作は、現時点では 1 台の Mac 上の別々のプロセス間でのみ確認しています。
+初期バージョンです。16 GB の Apple M3 で動作を確認しています。インストールと起動は、NVIDIA GTX 1650 Ti（4 GB）を搭載した Windows 11 でも確認しています。インストーラーは CUDA 版の PyTorch を選びました。Windows と NVIDIA GPU での生成は未検証です。画面表示は英語とトルコ語です。複数のコンピューターでの動作は、現時点では 1 台の Mac 上の別々のプロセス間でのみ確認しています。
 
 ## ライセンス
 

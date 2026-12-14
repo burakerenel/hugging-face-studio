@@ -96,7 +96,7 @@ python3 scripts/install.py        # Windows: py scripts\install.py
 
 ## 当前状态
 
-早期版本，已在 16 GB 内存的 Apple M3 上测试。尚未在真实的 Windows 设备和 NVIDIA 显卡上测试。界面提供英语和土耳其语。多台电脑协作目前只在一台 Mac 的不同进程之间测试过。
+早期版本，已在 16 GB 内存的 Apple M3 上测试。安装和启动在配有 NVIDIA GTX 1650 Ti（4 GB）的 Windows 11 上也能正常进行，安装脚本在那里选择了 PyTorch 的 CUDA 版本。在 Windows 和 NVIDIA 显卡上的生成尚未测试。界面提供英语和土耳其语。多台电脑协作目前只在一台 Mac 的不同进程之间测试过。
 
 ## 许可证
 
