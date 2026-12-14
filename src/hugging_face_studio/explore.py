@@ -38,7 +38,7 @@ def estimate(tasks, candidates: list[Candidate], hw) -> tuple[float, float, bool
             if not model:
                 possible = False
                 continue
-            for item in model.downloads if not model.installed else []:
+            for item in model.files if not model.installed else []:
                 missing[item.repo] = item.size / 1e9
         seconds += timing.estimate(task, model.model_id if model else "", TYPICAL.get(task, 1), hw.backend)[0]
     return seconds, sum(missing.values()), possible

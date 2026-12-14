@@ -203,11 +203,11 @@ def fit(components: dict[str, float], task: str, hw: Hardware, pipeline: str = "
 ROOMY = ("full", "offload")  # modes that keep the whole transformer on the GPU while it works
 
 
-def plan(candidate: Candidate, hw: Hardware) -> tuple[str, float, str]:
-    """(mode, peak GB, GGUF file). The 16-bit weights where they fit without layer-by-layer offloading, otherwise
-    the best quantized transformer that does. Failing both, as fit() says for the 16-bit weights."""
+def plan(candidate: Candidate, hw: Hardware, installed: bool = False) -> tuple[str, float, str]:
+    """(mode, peak GB, GGUF file). The 16-bit weights where they fit without layer-by-layer offloading, or at all when
+    they are installed already; otherwise the best quantized transformer that fits. Failing both, as fit() says."""
     mode, peak = fit(candidate.components, candidate.task, hw, candidate.pipeline)
-    if mode not in ROOMY and candidate.gguf:
+    if mode not in ROOMY and not (mode and installed) and candidate.gguf:
         for name, size in candidate.gguf.files.items():
             smaller = candidate.components | {QUANTIZED: size / 1e9}  # stays quantized in memory
             quantized, need = fit(smaller, candidate.task, hw, candidate.pipeline)

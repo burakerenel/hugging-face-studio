@@ -9,7 +9,7 @@ import pytest
 from test_image_models import MAC_16, MAC_32, MAC_48, MAC_64, MAC_128, RTX_3060, RTX_4080, RTX_4090, drawers
 from test_lora import FakeProcess
 
-from hugging_face_studio import hub, peers, runner
+from hugging_face_studio import hub, peers, pipelines, runner
 from hugging_face_studio.schema import Download
 
 MAC_36 = replace(MAC_64, ram_gb=38.7)
@@ -107,3 +107,10 @@ def test_a_helper_that_fits_the_quantized_model_is_not_turned_away():
     state = {"models": [], "hardware": asdict(MAC_64) | {"budget_gb": MAC_64.budget_gb}}
     assert peers.obstacle(qwen, state) == {"why": "unknown"}
     assert peers.obstacle(qwen, state | {"hardware": asdict(MAC_48)})["why"] == "memory"
+
+
+def test_installed_16_bit_weights_are_kept_rather_than_downloading_a_quantized_file():
+    z_image = drawers(RTX_3060)[0]
+    assert pipelines.plan(z_image, RTX_3060, installed=True) == ("sequential", 7.5, "")  # slow, but no download
+    assert pipelines.plan(z_image, RTX_3060)[2] == "z-image-turbo-Q8_0.gguf"
+    assert pipelines.plan(z_image, MAC_16, installed=True)[0] == ""  # does not fit either way

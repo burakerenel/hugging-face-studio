@@ -187,7 +187,8 @@ def _candidate(model: dict, task: str, hw: Hardware) -> Candidate | None:
 
 
 def _finish(candidate: Candidate, hw: Hardware) -> Candidate:
-    candidate.mode, candidate.peak_gb, candidate.quant = plan(candidate, hw)
+    whole = all(store.is_complete(d) for d in candidate.downloads)  # with the 16-bit transformer
+    candidate.mode, candidate.peak_gb, candidate.quant = plan(candidate, hw, whole)
     candidate.installed = all(store.is_complete(d) for d in candidate.files)
     return candidate
 
@@ -360,7 +361,7 @@ def _gguf(item: Pick) -> Download | None:
         revision = _info(repo)["sha"]
         files = _tree(repo, revision)
         return Download(repo, revision, {name: files[name] for name in names})
-    except (HubError, KeyError):
+    except (HubError, KeyError, ValueError, TypeError):
         return None
 
 
