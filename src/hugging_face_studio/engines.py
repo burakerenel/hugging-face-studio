@@ -150,7 +150,9 @@ class Diffusion:
         accepted = inspect.signature(pipe.__call__).parameters
         total, emit = settings["num_inference_steps"], self.emit
         arguments = settings | {
-            "prompt": job["prompt"], "negative_prompt": job["negative_prompt"] or None,
+            "prompt": job["prompt"],
+            # True classifier-free guidance is off without a negative prompt; a blank one is the documented default.
+            "negative_prompt": job["negative_prompt"] or (" " if "true_cfg_scale" in settings else None),
             "generator": self.torch.Generator("cpu").manual_seed(job["seed"]),
             "decode_chunk_size": 4,  # Stable Video Diffusion decodes all frames at once otherwise
         }
@@ -169,8 +171,12 @@ class Diffusion:
                 image = ImageOps.fit(image, (settings["width"], settings["height"]), Image.LANCZOS)
             arguments["image"] = image
         if "callback_on_step_end" in accepted:
+            # GPUs queue the work: without waiting, every step reports done before the first one has run.
+            wait = getattr(self.torch, self.device).synchronize if self.device in ("cuda", "mps") else None
 
             def on_step(_pipe, index, _timestep, kwargs):
+                if wait:
+                    wait()
                 emit("progress", done=min(index + 1, total), total=total)
                 return kwargs
 

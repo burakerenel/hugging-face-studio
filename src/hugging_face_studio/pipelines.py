@@ -19,9 +19,14 @@ class Spec:
     lcm: str = ""  # LoRA that cuts the number of steps for the fast settings
     params: tuple[str, ...] = field(default=())  # further Step fields the engine understands
     hint: str = ""
+    true_cfg: bool = False  # guidance goes to true_cfg_scale, which works only with a negative prompt
+    working_gb: float = 0.0  # measured working memory, where more than the task's overhead (see BIG_DECODE_GB)
 
 
 T2I, I2I, T2V, I2V = "text-to-image", "image-to-image", "text-to-video", "image-to-video"
+# Z-Image Turbo on an M2 Max: 20.8 GB of weights, 22.4 GB while denoising, 28.3 GB once the VAE has decoded
+# 1024x1024. The decoding comes after the denoising, so it does not add up when parts take turns on a GPU.
+BIG_DECODE_GB = 7.5
 V2V = "video-to-video"
 ANIMATEDIFF = "animatediff-lightning"
 TURBO = ("turbo", "lightning", "lcm", "hyper", "schnell", "distilled")
@@ -50,7 +55,13 @@ SPECS: dict[str, Spec] = {
         {T2I: "Flux2KleinPipeline", I2I: "Flux2KleinPipeline"}, steps=4, guidance=1.0, params=PIXELS,
         hint="natural language; for image-to-image give an instruction",
     ),
-    "ZImagePipeline": Spec({T2I: "ZImagePipeline"}, steps=9, guidance=0.0, params=PIXELS, hint="natural language"),
+    "ZImagePipeline": Spec({T2I: "ZImagePipeline"}, steps=9, guidance=0.0, params=PIXELS, working_gb=BIG_DECODE_GB,
+                           hint="natural language"),
+    "QwenImagePipeline": Spec(
+        {T2I: "QwenImagePipeline"}, steps=50, guidance=4.0, params=PIXELS, true_cfg=True,
+        working_gb=BIG_DECODE_GB,  # not measured; same size and a VAE of the same kind
+        hint="natural language, as detailed as you like; put words to be written in the picture in quotes",
+    ),
     "PixArtSigmaPipeline": Spec({T2I: "PixArtSigmaPipeline"}, steps=20, guidance=4.5, params=PIXELS),
     "SanaPipeline": Spec({T2I: "SanaPipeline"}, steps=20, guidance=4.5, params=PIXELS),
     "WanPipeline": Spec(
@@ -137,7 +148,7 @@ OVERHEAD_GB = {T2I: 2.0, I2I: 2.0, T2V: 3.5, I2V: 4.0, "text-to-music": 2.5, "te
 SPEEDS = ("fast", "balanced", "best")
 
 
-def fit(components: dict[str, float], task: str, hw: Hardware) -> tuple[str, float]:
+def fit(components: dict[str, float], task: str, hw: Hardware, pipeline: str = "") -> tuple[str, float]:
     """Choose the fastest memory mode that fits. Returns (mode, peak GB); mode '' means it does not fit."""
     if not components:
         return "", 0.0
@@ -145,16 +156,18 @@ def fit(components: dict[str, float], task: str, hw: Hardware) -> tuple[str, flo
     scale = 2 if hw.backend == "cpu" and diffusion else 1  # CPU inference runs in float32
     total = sum(components.values()) * scale
     overhead = OVERHEAD_GB.get(task, 1.0)
-    full = total + overhead
+    working = (SPECS[pipeline].working_gb if pipeline in SPECS else 0.0) * scale
+    full = total + max(overhead, working)
     if full <= hw.budget_gb:
         return "full", full
     # Offloading moves weights between RAM and VRAM; with unified memory there is nothing to gain.
     if hw.backend == "cuda" and diffusion and total <= hw.ram_gb * 0.75:
-        offload = max(components.values()) + overhead
+        offload = max(max(components.values()) + overhead, working)
         if offload <= hw.budget_gb:
             return "offload", offload
-        if 1.0 + overhead <= hw.budget_gb:
-            return "sequential", 1.0 + overhead
+        sequential = max(1.0 + overhead, working)
+        if sequential <= hw.budget_gb:
+            return "sequential", sequential
     return "", full
 
 
@@ -208,6 +221,8 @@ def call_settings(step: Step, candidate: Candidate, speed: str = "balanced") -> 
             largest = max(out["width"], out["height"])
             if largest > 768:
                 out |= {k: _size(round(out[k] * 768 / largest)) for k in ("width", "height")}
+    if spec.true_cfg:
+        out["true_cfg_scale"] = out.pop("guidance_scale")
     if step.task == I2I:
         out["strength"] = _clamp(_or(step.strength, 0.55), 0.1, 0.95)
     if step.task == V2V:
