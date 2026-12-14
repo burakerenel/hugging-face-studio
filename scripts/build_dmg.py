@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the macOS disk image: dist/Hugging-Face-Studio-<version>-macOS-arm64.dmg
 
-    pip install -e .  &&  python scripts/build_dmg.py [--ref v0.2.1]
+    pip install PySide6  &&  python scripts/build_dmg.py [--ref v0.2.1]
 
 The app in the image is small: a standalone Python, a Git checkout of a commit of this folder (HEAD, or --ref) and
 scripts/macos/launcher.sh, which installs the rest on the first start with scripts/install.py. A full bundle with
@@ -9,6 +9,7 @@ PyTorch would be several GB and could not use the update button, which updates a
 Needs macOS (hdiutil, iconutil, codesign) and PySide6 for the icon. Signed ad hoc only.
 """
 
+import argparse
 import hashlib
 import plistlib
 import re
@@ -19,8 +20,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))  # the app's own icon and names, of this folder (not of --ref)
 NAME = "Hugging Face Studio"
-REPO = "https://github.com/burakerenel/hugging-face-studio.git"
 # python-build-standalone, the Python that uv uses. Raise both together.
 PYTHON_URL = ("https://github.com/astral-sh/python-build-standalone/releases/download/20261211/"
               "cpython-3.12.16+20261211-aarch64-apple-darwin-install_only.tar.gz")
@@ -51,7 +52,9 @@ def checkout(target: Path, ref: str) -> None:
     run("git", "init", "-q", target)
     run("git", "-C", target, "fetch", "-q", "--depth", "1", ROOT.as_uri(), commit)
     run("git", "-C", target, "checkout", "-q", "--detach", "FETCH_HEAD")
-    run("git", "-C", target, "remote", "add", "origin", REPO)
+    from hugging_face_studio.update import URL
+
+    run("git", "-C", target, "remote", "add", "origin", URL)
     # The update refuses a HEAD that no tag or remote branch contains, as a sign of local work.
     tags = run("git", "-C", ROOT, "tag", "--points-at", commit).split()
     for tag in tags:
@@ -61,7 +64,6 @@ def checkout(target: Path, ref: str) -> None:
 
 
 def icon(target: Path) -> None:
-    """Drawn by the app's own code (of this folder, not of `ref`)."""
     from PySide6.QtGui import QGuiApplication
 
     from hugging_face_studio.notify import write_icon
@@ -76,8 +78,9 @@ def bundle(app: Path, ref: str, version: str, cache: Path) -> None:
     (contents / "MacOS").mkdir(parents=True)
     resources = contents / "Resources"
     resources.mkdir()
-    shutil.copy2(ROOT / "scripts" / "macos" / "launcher.sh", contents / "MacOS" / NAME)
-    (contents / "MacOS" / NAME).chmod(0o755)
+    program = contents / "MacOS" / NAME
+    shutil.copy2(ROOT / "scripts" / "macos" / "launcher.sh", program)
+    program.chmod(0o755)
     run("tar", "-xzf", python_archive(cache), "-C", resources)  # makes Resources/python
     checkout(resources / "source", ref)
     icon(resources / "app.icns")
@@ -94,21 +97,21 @@ def bundle(app: Path, ref: str, version: str, cache: Path) -> None:
 def main() -> None:
     if sys.platform != "darwin":
         sys.exit("The disk image is built on macOS.")
-    ref = sys.argv[sys.argv.index("--ref") + 1] if "--ref" in sys.argv else "HEAD"
+    parser = argparse.ArgumentParser(description="Build the macOS disk image.")
+    parser.add_argument("--ref", default="HEAD", help="commit or tag to pack, such as v0.2.1")
+    ref = parser.parse_args().ref
     if ref == "HEAD" and run("git", "-C", ROOT, "status", "--porcelain", "--untracked-files=no"):
         print("Note: changes that are not committed are left out of the image.")
     init = run("git", "-C", ROOT, "show", f"{ref}:src/hugging_face_studio/__init__.py")
     version = re.search(r'__version__ = "(.+)"', init).group(1)
 
-    build, dist = ROOT / "build" / "dmg", ROOT / "dist"
-    stage = build / "stage"
-    if stage.exists():
-        shutil.rmtree(stage)
+    stage = ROOT / "build" / "dmg" / "stage"
+    shutil.rmtree(stage, ignore_errors=True)
     stage.mkdir(parents=True)
-    bundle(stage / f"{NAME}.app", ref, version, build / "cache")
+    bundle(stage / f"{NAME}.app", ref, version, stage.parent / "cache")
     (stage / "Applications").symlink_to("/Applications")
-    dist.mkdir(exist_ok=True)
-    image = dist / f"Hugging-Face-Studio-{version}-macOS-arm64.dmg"
+    (ROOT / "dist").mkdir(exist_ok=True)
+    image = ROOT / "dist" / f"Hugging-Face-Studio-{version}-macOS-arm64.dmg"
     run("hdiutil", "create", "-quiet", "-ov", "-volname", NAME, "-srcfolder", stage, "-fs", "HFS+", "-format", "UDZO",
         image)
     print(f"{image} ({image.stat().st_size / 1e6:.0f} MB)")

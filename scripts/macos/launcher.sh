@@ -66,7 +66,7 @@ echo
 /bin/mkdir -p "$PLACE" || fail "cannot create $PLACE"
 take python "$PLACE/python" || fail "cannot copy Python"
 take source "$SOURCE" || fail "cannot copy the app"
-"$PLACE/python/bin/python3" "$SOURCE/scripts/install.py" 2>&1 | /usr/bin/tee "$LOG"
+PYTHONUNBUFFERED=1 "$PLACE/python/bin/python3" "$SOURCE/scripts/install.py" 2>&1 | /usr/bin/tee "$LOG"
 [ "${PIPESTATUS[0]}" = 0 ] || fail "see the lines above"
 date > "$DONE"
 

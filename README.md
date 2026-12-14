@@ -100,7 +100,7 @@ cannot check the app. To open it anyway:
 The update button works for this installation too. It uses Git: on a Mac without it, macOS offers to install the
 Command Line Tools the first time, and the update can be started again after that.
 
-To build the disk image yourself: `pip install -e . && python scripts/build_dmg.py`
+To build the disk image yourself: `pip install PySide6 && python scripts/build_dmg.py`
 
 ### From source
 
