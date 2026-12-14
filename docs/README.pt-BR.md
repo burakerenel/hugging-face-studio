@@ -40,7 +40,7 @@ O instalador cria `.venv` e escolhe a versão CUDA do PyTorch quando encontra um
 
 ## Primeiros passos
 
-1. Abra **Settings** e conecte uma conta: login pelo navegador (Claude Console, ChatGPT, OpenRouter) ou chave de API (Gemini também). O provedor pode cobrar pelo uso.
+1. Abra **Settings** e conecte uma conta: login pelo navegador (Claude Console, ChatGPT, OpenRouter) ou chave de API (Gemini, Grok, Z.ai também). O provedor pode cobrar pelo uso. + Ollama, LM Studio.
 2. Escreva o que você quer em **Create** ou escolha um exemplo em **Explore**.
 3. Clique em **Start**. Os modelos necessários são baixados sozinhos na primeira vez.
 4. Acompanhe ao vivo em **Processes** e salve o resultado.

@@ -69,6 +69,7 @@ class Writer(Text):
             do_sample=True, temperature=0.7 if chat else 0.9, top_p=0.95, repetition_penalty=1.08,
             pad_token_id=self.tokenizer.eos_token_id if pad is None else pad, stopping_criteria=self.counter(limit),
         )
+        self.tokens = result.shape[1]
         text = self.tokenizer.decode(result[0, ids.shape[1] :], skip_special_tokens=True)
         return self.text(output, text.split("</think>")[-1].strip() if chat else f"{prompt} {text.strip()}")
 
@@ -95,6 +96,7 @@ class Rewrite(Text):
             values.pop("token_type_ids", None)
             ids = self.model.generate(**values.to(self.device), max_new_tokens=200 if short else 400, num_beams=4,
                                       no_repeat_ngram_size=3 if short else 0)
+            self.tokens += values["input_ids"].numel() + ids.numel()
             parts += [t.strip() for t in self.tokenizer.batch_decode(ids, skip_special_tokens=True)]
         return self.text(output, "\n".join(parts), original=source[:2000])
 

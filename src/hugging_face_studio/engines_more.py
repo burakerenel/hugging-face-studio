@@ -79,6 +79,7 @@ class Assistant(Base):
 
         result = self.model.generate(**values, max_new_tokens=limit, do_sample=False, repetition_penalty=1.05,
                                      stopping_criteria=[count])
+        self.tokens = result.shape[1]
         text = self.processor.batch_decode(result[:, values["input_ids"].shape[1] :], skip_special_tokens=True)[0]
         text = text.split("</think>")[-1].strip()
         output.with_suffix(".txt").write_text(text, encoding="utf-8")

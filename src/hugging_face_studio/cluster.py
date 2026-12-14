@@ -1,12 +1,17 @@
-"""This computer as a helper for others on the local network: one encrypted port for files and jobs.
+"""This computer as a helper for others: one encrypted port for files and jobs.
 
-python -m hugging_face_studio.cluster    shares a computer without a screen and prints the code to connect
+python -m hugging_face_studio.cluster           shares a computer without a screen and prints the code to connect
+python -m hugging_face_studio.cluster --help    renting it out: users, credit and prices
 
 Trust starts with the code shown on the helper. Both sides prove that they know it, bound to the helper's certificate,
-so nobody in between can listen or pretend. After that the other computer holds a long random token. Only computers on
-the local network are answered, and a job can only name a task and a model from this computer's own list.
+so nobody in between can listen or pretend. After that the other computer holds a long random token. A job can only name
+a task and a model from this computer's own list.
+
+Only computers on the local network and on Tailscale are answered, unless the owner opens the port to the internet.
+From there the code does not work; a key made for that user is needed, and a key allows jobs and nothing else.
 """
 
+import argparse
 import hashlib
 import hmac
 import ipaddress
@@ -29,7 +34,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import psutil
 
-from . import auth, hub, paths, runner
+from . import auth, hub, paths, rent, runner
 from .hardware import Hardware
 from .schema import TASKS, Candidate, Step
 
@@ -42,6 +47,9 @@ MAX_FILE = 20_000_000_000
 SPARE_DISK = 2_000_000_000
 CHUNK = 1 << 20
 ABANDONED = 120  # seconds without a sign of life from the computer that sent a job
+TAILSCALE = ipaddress.ip_network("100.64.0.0/10")
+STRANGERS = 12  # connections at a time from one address on the internet
+RENTED_FILE, RENTED_JOBS = 2_000_000_000, 4  # limits for whoever rents this computer
 
 
 class Refused(Exception):
@@ -109,15 +117,23 @@ def addresses() -> list[str]:
     """This computer's addresses on the local network."""
     found = [a.address for items in psutil.net_if_addrs().values() for a in items if a.family == socket.AF_INET]
     return sorted((a for a in found if is_local(a) and not a.startswith(("127.", "169.254."))),
-                  key=lambda a: not a.startswith("192.168."))
+                  key=lambda a: (is_tailscale(a), not a.startswith("192.168.")))
+
+
+def is_tailscale(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address) in TAILSCALE
+    except ValueError:
+        return False
 
 
 def is_local(address: str) -> bool:
+    """On the local network or in the user's own Tailscale network."""
     try:
         ip = ipaddress.ip_address(address)
     except ValueError:
         return False
-    return ip.is_private or ip.is_loopback or ip.is_link_local
+    return ip.is_private or ip.is_loopback or ip.is_link_local or is_tailscale(address)
 
 
 # --- The code ---
@@ -201,6 +217,10 @@ class Job:
     progress: float = -1.0
     detail: str = ""
     began: float = field(default_factory=time.time)
+    user: str = ""  # id of the user who rents this computer and pays for the job
+    meter: "rent.Meter | None" = None
+    traffic: int = 0  # bytes that were not charged yet
+    broke: bool = False  # stopped because the credit was used up
 
     def emit(self, kind: str, **data) -> None:
         with self.changed:
@@ -226,7 +246,7 @@ class Node:
 
     def __init__(self, hw: Hardware, offer: Callable[[], list[Candidate]],
                  arrived: Callable[[str, Path], None] = lambda sender, path: None,
-                 changed: Callable[[], None] = lambda: None, port: int = PORT):
+                 changed: Callable[[], None] = lambda: None, port: int = PORT, public: bool = False):
         self.hw, self.offer, self.arrived, self.changed, self.port = hw, offer, arrived, changed, port
         self.me = identity()
         self.jobs: dict[str, Job] = {}
@@ -238,6 +258,7 @@ class Node:
         self.server: ThreadingHTTPServer | None = None
         self.closing = threading.Event()
         self.finder: socket.socket | None = None
+        self.public, self.ledger = public, rent.Ledger()
 
     def start(self) -> None:
         file, self.fingerprint = certificate()
@@ -294,11 +315,26 @@ class Node:
                 time.sleep(0.2)
 
     def _watch(self) -> None:
-        while self.server:
-            time.sleep(5)
+        while not self.closing.wait(2):
             for job in list(self.jobs.values()):
                 if time.monotonic() - job.seen > ABANDONED:
                     self.drop(job)
+                elif job.meter and job.meter.began and self.left(job.user) <= 0:
+                    job.broke = True
+                    job.cancel()
+
+    # --- Renting ---
+    def left(self, user: str) -> int:
+        """Credit of a user, less what their running jobs have cost until now."""
+        prices = rent.Prices.load()
+        running = [j for j in list(self.jobs.values()) if j.user == user]
+        return self.ledger.of(user).left - sum(
+            prices.of(size=j.traffic) + (j.meter.cost(prices) if j.meter and j.meter.began else 0) for j in running)
+
+    def account(self, user: str) -> dict:
+        """What a user may know about their own use."""
+        account, prices = self.ledger.of(user), rent.Prices.load()
+        return {"left": self.left(user), "spent": account.spent, "steps": account.steps, "prices": vars(prices)}
 
     # --- Requests ---
     def pair(self, data: dict) -> dict:
@@ -387,7 +423,7 @@ class Node:
     def status(self, owner: str = "") -> dict:
         memory = psutil.virtual_memory()
         return self.me | {
-            "protocol": PROTOCOL, "hardware": self.hw.to_dict(), "cpu": psutil.cpu_percent(),
+            "protocol": PROTOCOL, "addresses": addresses(), "hardware": self.hw.to_dict(), "cpu": psutil.cpu_percent(),
             "ram": memory.percent, "free_gb": round(shutil.disk_usage(paths.home()).free / 1e9, 1),
             "busy": runner.busy() or any(j.started and not j.finished for j in list(self.jobs.values())),
             "jobs": self.doing(owner),
@@ -395,7 +431,13 @@ class Node:
                         "peak_gb": round(c.peak_gb, 1)} for c in self.candidates()],
         }
 
-    def add(self, owner: str, data: dict) -> dict:
+    def rented_status(self, owner: str, user: str) -> dict:
+        """For users from outside: nothing about the network, the files or the other people on this computer."""
+        status = self.status(owner)
+        status["jobs"] = [j | {"for": ""} for j in status["jobs"] if j["yours"]]
+        return {k: v for k, v in status.items() if k != "addresses"} | {"account": self.account(user)}
+
+    def add(self, owner: str, data: dict, user: str = "") -> dict:
         try:
             step = Step(**data["step"])
             inputs, voice = [str(n) for n in data["inputs"]], str(data.get("voice") or "")
@@ -407,10 +449,13 @@ class Node:
             raise Refused(400, "This job cannot be read")
         if speed not in ("fast", "balanced", "best"):
             raise Refused(400, "This job cannot be read")
-        if sum(j.owner == owner for j in list(self.jobs.values())) >= 8:
+        if sum(j.owner == owner for j in list(self.jobs.values())) >= (RENTED_JOBS if user else 8):
             raise Refused(429, "Too many jobs")
+        if user and self.left(user) <= 0:
+            raise Refused(402, "The credit on this computer is used up")
         key = secrets.token_hex(8)
-        job = Job(key, owner, self.place / key, step, inputs, voice, seed, speed)
+        job = Job(key, owner, self.place / key, step, inputs, voice, seed, speed, user=user,
+                  meter=rent.Meter() if user else None)
         (job.folder / "in").mkdir(parents=True)
         self.jobs[key] = job
         return {"id": key}
@@ -424,12 +469,13 @@ class Node:
 
     def drop(self, job: Job) -> dict:
         job.cancel()
-        self.jobs.pop(job.id, None)
+        if self.jobs.pop(job.id, None) and job.user:
+            rent.charge_traffic(job.user, job.traffic)
         shutil.rmtree(job.folder, ignore_errors=True)
         return {}
 
     def _work(self, job: Job) -> None:
-        step = job.step
+        step, tokens = job.step, 0
         try:
             candidate = next((c for c in self.candidates() if (c.task, c.model_id) == (step.task, step.model_id)), None)
             if not candidate:
@@ -452,18 +498,31 @@ class Node:
 
             def claim(process) -> None:
                 job.active[:] = [process] if process else []
+                if job.meter:
+                    job.meter.start(process.popen.pid) if process else job.meter.stop()
 
             output, times = runner.run_step(step, candidate, files[: len(job.inputs)],
                                             str(files[-1]) if job.voice else None, job.folder, job.seed, job.speed,
                                             job.cancelled, forward, claim)
-            made = [output.path, *output.previews]
+            made, tokens = [output.path, *output.previews], int(times.get("tokens") or 0)
+            self._charge(job, tokens)  # before the result goes out, so that the new balance is known by then
             job.emit("result", load=times["load"], run=times["run"], data=output.data, output_kind=output.kind,
                      files=[{"name": p.name, "size": p.stat().st_size, "sha256": digest(p)} for p in made])
             self._offer = (0.0, [])  # what is installed may have changed
         except runner.Cancelled:
-            job.emit("error", message="Cancelled")
+            job.emit("error", message="The credit on this computer is used up" if job.broke else "Cancelled")
         except Exception as e:
             job.emit("error", message=str(e) if isinstance(e, runner.StepFailed) else f"{type(e).__name__}: {e}")
+        finally:
+            self._charge(job, tokens)
+
+    @staticmethod
+    def _charge(job: Job, tokens: int) -> None:
+        meter, job.meter = job.meter, None
+        if meter:
+            meter.stop()
+        if meter and meter.seconds:
+            rent.charge_step(job.user, job.step.task, job.step.model_id, meter.seconds, meter.io, tokens)
 
 
 class _Server(ThreadingHTTPServer):
@@ -473,15 +532,37 @@ class _Server(ThreadingHTTPServer):
     def __init__(self, address, node: Node, context: ssl.SSLContext):
         self.node, self.context = node, context
         self.slots = threading.BoundedSemaphore(48)
+        self.strangers: dict[str, int] = {}
+        self.counting = threading.Lock()
         super().__init__(address, _Handler)
 
     def verify_request(self, request, client_address) -> bool:
-        return is_local(client_address[0])
+        return self.node.public or is_local(client_address[0])
+
+    def _enter(self, address: str) -> bool:
+        """One address on the internet may not take all the places."""
+        if is_local(address):
+            return True
+        with self.counting:
+            if self.strangers.get(address, 0) >= STRANGERS:
+                return False
+            self.strangers[address] = self.strangers.get(address, 0) + 1
+            return True
+
+    def _leave(self, address: str) -> None:
+        with self.counting:
+            if address in self.strangers:
+                self.strangers[address] -= 1
+                if not self.strangers[address]:
+                    del self.strangers[address]
 
     def process_request(self, request, client_address) -> None:
-        if self.slots.acquire(blocking=False):
+        if not self._enter(client_address[0]):
+            self.shutdown_request(request)
+        elif self.slots.acquire(blocking=False):
             super().process_request(request, client_address)
         else:
+            self._leave(client_address[0])
             self.shutdown_request(request)
 
     def process_request_thread(self, request, client_address) -> None:
@@ -493,12 +574,14 @@ class _Server(ThreadingHTTPServer):
             pass  # the other side went away, or does not speak our language
         finally:
             self.shutdown_request(request)
+            self._leave(client_address[0])
             self.slots.release()
 
 
 class _Handler(BaseHTTPRequestHandler):
     server_version, sys_version = "Studio", ""
     server: _Server
+    reading = False  # whether the body of the request was touched
 
     def log_message(self, *args) -> None:
         pass
@@ -524,10 +607,19 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, answer)
         except Refused as e:
             self._json(e.status, {"error": str(e)})
+            self._skip()
         except OSError:
             raise
         except Exception as e:
             self._json(500, {"error": type(e).__name__})
+
+    def _skip(self) -> None:
+        """Read what is left of a small request; closing earlier would take the answer away from the other side."""
+        try:
+            if not self.reading and (length := int(self.headers["Content-Length"] or 0)) <= 1_000_000:
+                self.rfile.read(max(0, length))
+        except (TypeError, ValueError):
+            pass
 
     def _json(self, status: int, data: dict) -> None:
         body = json.dumps(data).encode()
@@ -558,6 +650,7 @@ class _Handler(BaseHTTPRequestHandler):
         length = self._length()
         if length > limit:
             raise Refused(413, "Too large")
+        self.reading = True
         try:
             data = json.loads(self.rfile.read(length) or b"{}")
         except ValueError as e:
@@ -566,27 +659,33 @@ class _Handler(BaseHTTPRequestHandler):
             raise Refused(400, "This request cannot be read")
         return data
 
-    def _store(self, target: Path) -> None:
-        receive(self.rfile, self._length(), target, self.headers.get("X-SHA256", ""))
+    def _store(self, target: Path, limit: int = MAX_FILE) -> int:
+        length = self._length()
+        if length > limit:
+            raise Refused(413, "This file is too large")
+        self.reading = True
+        receive(self.rfile, length, target, self.headers.get("X-SHA256", ""))
+        return length
 
     def _route(self, method: str) -> dict | Path:
-        node, url = self.server.node, urlsplit(self.path)
+        node, url, near = self.server.node, urlsplit(self.path), is_local(self.client_address[0])
         parts = [unquote(p) for p in url.path.strip("/").split("/")]
-        if (method, parts) == ("GET", ["hello"]):
+        if near and (method, parts) == ("GET", ["hello"]):
             return node.me | {"protocol": PROTOCOL, "salt": node.salt}
-        if (method, parts) == ("POST", ["pair"]):
+        if near and (method, parts) == ("POST", ["pair"]):
             return node.pair(self._body(4096))
         token = self.headers.get("Authorization", "").removeprefix("Bearer ")
         owner = hashlib.sha256(token.encode()).hexdigest()
-        if not token or owner not in node.guests:
+        user = rent.users().get(owner, {}).get("id", "") if token and node.public else ""
+        if not user and not (token and near and owner in node.guests):
             raise Refused(401, "not connected")
         if (method, parts) == ("GET", ["status"]):
-            return node.status(owner)
-        if (method, parts) == ("POST", ["models"]):
+            return node.rented_status(owner, user) if user else node.status(owner)
+        if not user and (method, parts) == ("POST", ["models"]):
             return node.adopt(self._body(4096))
-        if (method, parts) == ("POST", ["fetch"]):
+        if not user and (method, parts) == ("POST", ["fetch"]):
             return node.fetch(owner, self._body(4096))
-        if method == "PUT" and len(parts) == 2 and parts[0] == "inbox":
+        if not user and method == "PUT" and len(parts) == 2 and parts[0] == "inbox":
             place = paths.home() / "received"
             place.mkdir(parents=True, exist_ok=True)
             target = free_path(place, safe_name(parts[1]))
@@ -594,7 +693,7 @@ class _Handler(BaseHTTPRequestHandler):
             node.arrived(node.guests[owner]["name"], target)
             return {}
         if (method, parts) == ("POST", ["jobs"]):
-            return node.add(owner, self._body(1_000_000))
+            return node.add(owner, self._body(1_000_000), user)
         job = node.jobs.get(parts[1]) if len(parts) > 1 and parts[0] == "jobs" else None
         if not job or job.owner != owner:
             raise Refused(404, "Not found")
@@ -610,11 +709,12 @@ class _Handler(BaseHTTPRequestHandler):
             if method == "PUT" and not job.started:
                 if parts[3] not in [*job.inputs, job.voice]:
                     raise Refused(404, "Not found")
-                self._store(job.folder / "in" / parts[3])
+                job.traffic += self._store(job.folder / "in" / parts[3], RENTED_FILE if user else MAX_FILE)
                 job.seen = time.monotonic()
                 return {}
             result = next((e for e in job.events if e["kind"] == "result"), None)
             if method == "GET" and result and parts[3] in [f["name"] for f in result["files"]]:
+                job.traffic += (job.folder / parts[3]).stat().st_size
                 return job.folder / parts[3]
         raise Refused(404, "Not found")
 
@@ -626,10 +726,74 @@ class _Handler(BaseHTTPRequestHandler):
             return {"events": job.events[after:], "next": len(job.events)}
 
 
+def manage(words: argparse.Namespace) -> None:
+    """Users, credit and prices from the command line. A server that is running notices at once."""
+    people = {u["name"]: u["id"] for u in rent.users().values()}
+    if words.command == "add":
+        if not rent.valid_host(words.address):
+            raise SystemExit("--address needs the address under which this computer is reached from outside")
+        if words.name in people:
+            raise SystemExit(f"{words.name} exists already")
+        token = rent.add_user(words.name, words.credit)
+        print("Key, shown only now:\n" + rent.invitation(words.address, words.port, certificate()[1], token))
+    elif words.command == "prices":
+        given = {k: v for k, v in vars(words).items() if k in vars(rent.Prices()) and v is not None}
+        if any(isinstance(v, float) and v < 0 for v in given.values()):
+            raise SystemExit("A price cannot be negative")
+        prices = rent.Prices(**vars(rent.Prices.load()) | given)
+        prices.save()
+        print("\n".join(f"{k:16} {v}" for k, v in vars(prices).items()))
+    elif words.command == "users":
+        accounts, unit = rent.Ledger().all(), rent.Prices.load().currency
+        print(f"{'name':20}{'credit left':>14}{'paid':>14}{'steps':>7}{'hours':>8}{'disk ops':>12}{'IOPS':>8}"
+              f"{'disk cost':>12}{'tokens':>10}{'per 1000':>12}")
+        for name, key in people.items():
+            a = accounts.get(key) or rent.Account()
+            each = a.per_thousand_tokens
+            print(f"{name[:19]:20}{rent.money(a.left, unit):>14}{rent.money(a.spent, unit):>14}{a.steps:>7}"
+                  f"{a.seconds / 3600:>8.2f}{'?' if a.iops is None else a.io:>12}"
+                  f"{'?' if a.iops is None else round(a.iops):>8}{rent.money(a.io_cost, unit):>12}{a.tokens:>10}"
+                  f"{'-' if each is None else f'{each:.4f} {unit}':>12}")
+    elif words.name not in people:
+        raise SystemExit(f"There is no user {words.name}")
+    elif words.command == "credit":
+        rent.grant(people[words.name], words.amount)
+        print(f"{words.name}: {rent.money(rent.Ledger().of(people[words.name]).left)} left")
+    else:
+        rent.remove_user(people[words.name])
+        print(f"The key of {words.name} no longer works")
+
+
+def arguments() -> argparse.Namespace:
+    port = int(os.environ.get("HUGGING_FACE_STUDIO_PORT") or PORT)
+    parser = argparse.ArgumentParser(prog="python -m hugging_face_studio.cluster")
+    parser.add_argument("--public", action="store_true", help="answer users with a key from the internet")
+    parser.set_defaults(port=port)
+    orders = parser.add_subparsers(dest="command")
+    order = orders.add_parser("add", help="make a key for a user")
+    order.add_argument("name")
+    order.add_argument("--credit", type=float, default=0.0)
+    order.add_argument("--address", required=True, help="public address or name of this computer")
+    orders.add_parser("users", help="who used what, and what it cost")
+    order = orders.add_parser("credit", help="give a user credit; a negative amount takes some back")
+    order.add_argument("name")
+    order.add_argument("amount", type=float)
+    orders.add_parser("remove", help="make a key useless").add_argument("name")
+    order = orders.add_parser("prices", help="show or change what users pay")
+    order.add_argument("--currency")
+    for name in ("hour", "million-io", "gigabyte", "thousand-tokens"):
+        order.add_argument(f"--{name}", type=float)
+    return parser.parse_args()
+
+
 def main() -> None:
     from . import hardware
     from .settings import Settings
 
+    words = arguments()
+    if words.command:
+        manage(words)
+        return
     hw, settings = hardware.detect(), Settings.load()
     limits = settings.min_params_b, settings.max_params_b or hw.suggested_max_params_b
     shown = []
@@ -641,7 +805,7 @@ def main() -> None:
 
     node = Node(hw, lambda: hub.discover(hw, *limits),
                 lambda sender, path: print(f"{sender} sent {path}", flush=True), lambda: show(),
-                int(os.environ.get("HUGGING_FACE_STUDIO_PORT") or PORT))
+                words.port, words.public)
     node.start()
     print(f"{node.me['name']} helps on {', '.join(addresses()) or '127.0.0.1'}, port {node.port}", flush=True)
     show()

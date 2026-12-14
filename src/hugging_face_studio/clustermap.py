@@ -43,7 +43,7 @@ class Octopus(QWidget):
     def __init__(self):
         super().__init__()
         self.setObjectName("board")
-        self.setMinimumHeight(370)
+        self.setMinimumHeight(430)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.machines: list[Machine] = []
@@ -83,7 +83,7 @@ class Octopus(QWidget):
             others = names[1:]
             # One helper sits on the right, more of them go around.
             angle = 2 * pi * others.index(name) / len(others)
-            x, y = 0.5 + 0.48 * cos(angle), 0.5 + 0.42 * sin(angle)
+            x, y = 0.5 + 0.48 * cos(angle), 0.5 + 0.46 * sin(angle)
         wide, high = (150, 48) if name == ADD else (self.W, self.H)
         # Positions are fractions of the free room, so nothing ends up outside when the window shrinks.
         left = 12 + (self.width() - 24 - wide) * min(1.0, max(0.0, x))

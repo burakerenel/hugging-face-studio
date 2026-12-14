@@ -40,7 +40,7 @@ python3 scripts/install.py        # Windows: py scripts\install.py
 
 ## 시작하기
 
-1. **Settings**에서 계정을 연결합니다. 브라우저 로그인(Claude Console, ChatGPT, OpenRouter) 또는 API 키(Gemini 포함)를 사용할 수 있습니다. 제공업체에서 요금이 발생할 수 있습니다.
+1. **Settings**에서 계정을 연결합니다. 브라우저 로그인(Claude Console, ChatGPT, OpenRouter) 또는 API 키(Gemini, Grok, Z.ai 포함)를 사용할 수 있습니다. 제공업체에서 요금이 발생할 수 있습니다. + Ollama, LM Studio.
 2. **Create**에 원하는 것을 쓰거나 **Explore**에서 예시를 고릅니다.
 3. **Start**를 누릅니다. 필요한 모델은 처음 한 번 자동으로 내려받습니다.
 4. **Processes**에서 진행 상황을 실시간으로 보고 결과를 저장합니다.

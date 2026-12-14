@@ -206,7 +206,7 @@ class Spark(QWidget):
         self.animation = QVariantAnimation(self, duration=900, easingCurve=QEasingCurve.Type.InOutSine)
         self.animation.valueChanged.connect(self._move)
         if small:
-            self.setFixedSize(138, 26)
+            self.setFixedSize(126, 26)
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
             self.setMinimumHeight(130)

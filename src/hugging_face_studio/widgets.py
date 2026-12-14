@@ -1,7 +1,6 @@
 """Building blocks of the interface: cards, players, viewers and the pipeline drawing."""
 
 import json
-import shutil
 import time
 import traceback
 from pathlib import Path
@@ -27,6 +26,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLayout,
+    QMenu,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -40,8 +40,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import auth, media, theme, timing, usage
-from .i18n import tr
+from . import auth, export, media, theme, timing, usage
+from .i18n import TEXT, tr
 from .providers import MissingCredentials
 from .runner import Cancelled
 from .schema import Output
@@ -625,6 +625,8 @@ class ModelView(QWidget):
 class ResultView(QStackedWidget):
     """Shows any kind of output with the right viewer."""
 
+    said = Signal(str)  # how saving went
+
     def __init__(self):
         super().__init__()
         self.empty = label(tr("result_here"), "muted")
@@ -634,15 +636,16 @@ class ResultView(QStackedWidget):
         for widget in (self.empty, self.image, self.player, self.model, self.data, self.movie):
             self.addWidget(widget)
         self.path: Path | None = None
+        self.output: Output | None = None
 
     def clear(self) -> None:
         self.player.stop()
-        self.path = None
+        self.path = self.output = None
         self.setCurrentWidget(self.empty)
 
     def show_output(self, output: Output, before: Path | None = None, play: bool = False) -> None:
         self.player.stop()
-        self.path = output.path
+        self.path, self.output = output.path, output
         if not output.path.exists():
             self.clear()
         elif output.path.suffix.lower() == ".gif":
@@ -665,13 +668,35 @@ class ResultView(QStackedWidget):
             self.data.show_output(output)
             self.setCurrentWidget(self.data)
 
-    def save_as(self) -> None:
-        if not self.path:
+    def fill_formats(self, menu: QMenu) -> None:
+        """The formats this result can be saved in."""
+        menu.clear()
+        if not self.output:
             return
-        start = Path.home() / "Downloads" / self.path.name
-        target, _ = QFileDialog.getSaveFileName(self, tr("save_as"), str(start), f"*{self.path.suffix}")
-        if target:
-            shutil.copy2(self.path, target)
+        for number, suffix in enumerate(export.formats(self.output)):
+            name = suffix[1:].upper()
+            known = f"format_{suffix[1:]}"
+            about = tr(known) if known in TEXT else ""
+            if self.output.kind == "video" and suffix in export.AUDIO:
+                about = tr("format_sound")
+            elif not number:
+                about = ", ".join(t for t in (about, tr("format_own")) if t)
+            menu.addAction(f"{name}  –  {about}" if about else name, lambda s=suffix: self.save_as(s))
+
+    def save_as(self, suffix: str) -> None:
+        output = self.output
+        if not output:
+            return
+        start = Path.home() / "Downloads" / f"{output.path.stem}{suffix}"
+        name, _ = QFileDialog.getSaveFileName(self, tr("save_as"), str(start), f"*{suffix}")
+        if not name:
+            return
+        target = Path(name)
+        if target.suffix.lower() != suffix:
+            target = target.with_name(target.name + suffix)
+        self.said.emit(tr("saving_as", target.name))
+        background(self, lambda: export.save(output, target), lambda _: self.said.emit(tr("saved_as", target.name)),
+                   lambda e: self.said.emit(tr("not_saved", e)))
 
     def reveal(self) -> None:
         if self.path:

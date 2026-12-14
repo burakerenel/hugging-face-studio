@@ -5,52 +5,15 @@ import threading
 import time
 
 import pytest
+from conftest import NoDownloads
 
 from hugging_face_studio import cluster, peers, runner, runs
 from hugging_face_studio.planner import Plan
 from hugging_face_studio.schema import Output
 
 
-@pytest.fixture
-def node(mac, candidates, tmp_path, monkeypatch):
-    """A real server on this computer. Both sides share one folder, but have different ids."""
-    ids = iter(["helper", *["guest"] * 50])
-    monkeypatch.setattr(cluster, "identity", lambda: {"id": next(ids), "name": "Büro PC"})
-    monkeypatch.setattr(cluster.time, "sleep", lambda seconds: threading.Event().wait(min(seconds, 0.02)))
-    node = cluster.Node(mac, lambda: candidates, port=0)
-    node.start()
-    yield node
-    node.stop()
-
-
 def join(node) -> peers.Peer:
     return peers.connect("127.0.0.1", node.port, node.code)
-
-
-class NoDownloads:
-    def __init__(self, *args): pass
-    def wait(self, *args): pass
-    def stop(self): pass
-
-
-@pytest.fixture
-def fake_work(monkeypatch):
-    """Steps that only copy their input, and remember where they ran."""
-    calls = []
-
-    def run_step(step, candidate, inputs, voice, folder, seed, speed, cancelled, on_event, claim):
-        calls.append((step.id, folder))
-        on_event("progress", {"done": 1, "total": 2})
-        path, view = folder / f"{step.id}.png", folder / f"{step.id}-view.jpg"
-        path.write_bytes(b"made from " + b"".join(p.read_bytes() for p in inputs) + step.prompt.encode())
-        view.write_bytes(b"small")
-        return Output(step.id, step.task, "image", path, {"x": 1}, [view]), {"load": 1.0, "run": 2.0}
-
-    monkeypatch.setattr(runner, "run_step", run_step)
-    monkeypatch.setattr(runner, "Fetcher", NoDownloads)
-    monkeypatch.setattr(runner, "downloads_for", lambda *args: [])
-    monkeypatch.setattr(runner.WORKERS, "warm_up", lambda: None)
-    return calls
 
 
 def test_connecting_needs_the_code_and_it_works_once(node):
@@ -87,8 +50,8 @@ def test_strangers_and_impostors_are_refused(node):
 
 
 def test_only_the_local_network_is_answered():
-    assert all(map(cluster.is_local, ("192.168.1.4", "10.0.0.2", "172.16.3.1", "127.0.0.1")))
-    assert not any(map(cluster.is_local, ("8.8.8.8", "100.64.1.2", "example.com", "")))
+    assert all(map(cluster.is_local, ("192.168.1.4", "10.0.0.2", "172.16.3.1", "127.0.0.1", "100.64.1.2")))
+    assert not any(map(cluster.is_local, ("8.8.8.8", "100.128.0.1", "example.com", "")))
 
 
 def test_files_arrive_whole_and_stay_in_their_folder(node, tmp_path):

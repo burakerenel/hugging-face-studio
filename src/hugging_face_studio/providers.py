@@ -1,4 +1,4 @@
-"""The smart models: Claude, GPT and Gemini behind one small interface."""
+"""The smart models behind one small interface. Claude, GPT and Gemini are here, all others in compatible.py."""
 
 import base64
 import re
@@ -226,10 +226,10 @@ class ChatGPTPlan:
 
 
 class OpenRouter:
-    """Claude, GPT and Gemini through one OpenRouter account."""
+    """Models of many companies through one OpenRouter account."""
 
     URL = "https://openrouter.ai/api/v1"
-    VENDORS = ("anthropic/", "openai/", "google/")
+    VENDORS = ("anthropic/", "openai/", "google/", "x-ai/", "z-ai/")  # shown first
 
     def __init__(self, api_key: str | None = None, base_url: str | None = None):
         import openai
@@ -245,12 +245,12 @@ class OpenRouter:
             models = httpx.get(f"{self.url}/models", timeout=30).raise_for_status().json()["data"]
         except (httpx.HTTPError, KeyError, ValueError) as e:
             raise ProviderError(f"Could not load the OpenRouter models: {e}") from e
-        return [
+        found = [
             m["id"] for m in models
-            if m["id"].startswith(self.VENDORS) and ":" not in m["id"]
-            and "structured_outputs" in (m.get("supported_parameters") or [])
+            if "structured_outputs" in (m.get("supported_parameters") or [])
             and "image" in (m.get("architecture") or {}).get("input_modalities", [])
         ]
+        return sorted(found, key=lambda name: not name.startswith(self.VENDORS))
 
     def ask(self, model, system, text, images, schema):
         content = [{"type": "text", "text": text}] + [
@@ -397,6 +397,8 @@ class Info:
     key_url: str = ""
     key_pattern: str = ""  # recognises a freshly copied key on the clipboard
     login: str = ""  # text id of the sign-in button; empty when the provider offers no sign-in to apps
+    url: str = ""  # address of a service that compatible.py talks to
+    local: bool = False  # a program on the user's own computers; needs no key
 
 
 PROVIDERS = {
@@ -413,9 +415,20 @@ PROVIDERS = {
         r"AIza[\w-]{35}|AQ\.[\w.-]{20,}",
     ),
     "openrouter": Info(
-        "OpenRouter (Claude, GPT, Gemini)", "anthropic/claude-opus-5.5", "OPENROUTER_API_KEY", login="login_openrouter",
+        "OpenRouter", "anthropic/claude-opus-5.5", "OPENROUTER_API_KEY", login="login_openrouter",
     ),
+    "xai": Info("Grok (xAI)", "", "XAI_API_KEY", "https://console.x.ai", r"xai-[\w-]{20,}", url="https://api.x.ai/v1"),
+    "zai": Info("Z.ai (GLM)", "", "ZAI_API_KEY", "https://z.ai/manage-apikey/apikey-list",
+                r"[0-9a-f]{32}\.\w{16}", url="https://api.z.ai/api/paas/v4"),
+    "ollama": Info("Ollama", "", "", login="connect_local", url="http://127.0.0.1:11434/v1", local=True),
+    "lmstudio": Info("LM Studio", "", "", login="connect_local", url="http://127.0.0.1:1234/v1", local=True),
 }
+
+
+def add_service(key: str, name: str, url: str, env: str = "", page: str = "", local: bool = False) -> None:
+    """Make a service from the catalog, or one the user typed in, available like the built-in ones."""
+    if key not in PROVIDERS or PROVIDERS[key].url:
+        PROVIDERS[key] = Info(name, "", env, page, url=url, local=local, login="connect_local" if local else "")
 
 
 def connect(provider: str, method: str, key: str | None) -> Provider:
@@ -427,6 +440,11 @@ def connect(provider: str, method: str, key: str | None) -> Provider:
             return Claude(credentials=auth.claude_console.credentials())
         except auth.SignedOut as e:
             raise MissingCredentials(str(e)) from e
-    if not key:
-        raise MissingCredentials(f"{PROVIDERS[provider].name} is not connected.")
+    info = PROVIDERS[provider]
+    if not key and not info.local:
+        raise MissingCredentials(f"{info.name} is not connected.")
+    if info.url:
+        from . import compatible
+
+        return compatible.open_service(provider, info.name, info.url, key)
     return {"claude": Claude, "openai": OpenAI, "gemini": Gemini, "openrouter": OpenRouter}[provider](key)

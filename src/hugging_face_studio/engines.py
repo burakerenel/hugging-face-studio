@@ -288,6 +288,7 @@ class Speech:
     """Chatterbox Multilingual through ONNX Runtime: 23 languages and voice cloning from a short sample."""
 
     RATE, START, STOP = 24_000, 6561, 6562
+    LETTERS = 2352  # the model knows this many; its tokenizer has some more at the end
     LAYERS, HEADS, WIDTH = 30, 16, 64
 
     def __init__(self, job, folders, torch, device, emit):
@@ -335,11 +336,21 @@ class Speech:
                 parts.append(sentence)
         return parts
 
+    @staticmethod
+    def spell(text: str, language: str) -> str:
+        """The model learned small letters, with their marks as signs of their own: ş is s and a cedilla."""
+        import unicodedata
+
+        if language == "tr":
+            text = text.replace("I", "ı").replace("İ", "i")
+        return unicodedata.normalize("NFKD", text.lower())
+
     def _say(self, text: str, language: str, voice, settings: dict, random):
         import numpy as np
 
         condition, prompt_tokens, speaker, features = voice
-        ids = self.tokenizer(f"[{language}]{text}", return_tensors="np")["input_ids"].astype(np.int64)
+        ids = self.tokenizer(f"[{language}]{self.spell(text, language)}", return_tensors="np")["input_ids"]
+        ids = ids[(ids < self.LETTERS) | (ids >= self.START)][None].astype(np.int64)
         positions = np.where(ids >= self.START, 0, np.arange(ids.shape[1])[None] - 1).astype(np.int64)
         exaggeration = np.array([settings["expressiveness"]], np.float32)
         embeds = self.embed.run(None, {"input_ids": ids, "position_ids": positions, "exaggeration": exaggeration})[0]

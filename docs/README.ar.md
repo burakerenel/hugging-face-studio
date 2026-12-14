@@ -46,7 +46,7 @@ python3 scripts/install.py        # Windows: py scripts\install.py
 
 ## الخطوات الأولى
 
-1. افتح **Settings** واربط حسابًا: سجّل الدخول عبر المتصفح (Claude Console أو ChatGPT أو OpenRouter) أو استخدم مفتاح API (بما في ذلك Gemini). قد يفرض المزوّد رسومًا على الاستخدام.
+1. افتح **Settings** واربط حسابًا: سجّل الدخول عبر المتصفح (Claude Console أو ChatGPT أو OpenRouter) أو استخدم مفتاح API (بما في ذلك Gemini, Grok, Z.ai). قد يفرض المزوّد رسومًا على الاستخدام. + Ollama, LM Studio.
 2. اكتب ما تريده في **Create** أو اختر مثالًا من **Explore**.
 3. اضغط **Start**. تُنزَّل النماذج اللازمة تلقائيًا في المرة الأولى.
 4. تابع التقدم مباشرةً في **Processes** ثم احفظ النتيجة.

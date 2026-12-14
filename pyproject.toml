@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hugging-face-studio"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Desktop app where a frontier model (Claude, GPT, Gemini) plans the work and small local Hugging Face models that fit your hardware carry it out."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -56,6 +56,9 @@ dev = ["pytest>=8", "ruff>=0.8"]
 
 [project.gui-scripts]
 hugging-face-studio = "hugging_face_studio.gui:main"
+
+[tool.hatch.version]
+path = "src/hugging_face_studio/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/hugging_face_studio"]

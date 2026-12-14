@@ -64,7 +64,7 @@ class Server:
     def run(self, job: dict) -> None:
         inputs, output = [Path(p) for p in job["inputs"]], Path(job["output"])
         started = time.monotonic()
-        load = 0.0
+        load, tokens = 0.0, 0
         if job["pipeline"] == "tool":
             path, data = tools.TOOLS[job["task"]](job, inputs, output)
             previews = self._preview(path, data, output)
@@ -81,8 +81,10 @@ class Server:
                 load = time.monotonic() - started
             emit("running")
             with torch.inference_mode():
+                self.engine.tokens = 0  # language models count what they read and write
                 path, data, previews = self.engine.run(job, inputs, output)
-        emit("result", path=str(path), data=data, previews=[str(p) for p in previews], load=load,
+                tokens = self.engine.tokens
+        emit("result", path=str(path), data=data, previews=[str(p) for p in previews], load=load, tokens=tokens,
              run=time.monotonic() - started - load)
 
     @staticmethod

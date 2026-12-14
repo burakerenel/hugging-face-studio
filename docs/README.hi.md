@@ -40,7 +40,7 @@ python3 scripts/install.py        # Windows: py scripts\install.py
 
 ## शुरुआत
 
-1. **Settings** खोलकर खाता जोड़ें: ब्राउज़र से साइन इन करें (Claude Console, ChatGPT, OpenRouter) या API कुंजी डालें (Gemini के लिए भी)। सेवा देने वाली कंपनी इस्तेमाल का शुल्क ले सकती है।
+1. **Settings** खोलकर खाता जोड़ें: ब्राउज़र से साइन इन करें (Claude Console, ChatGPT, OpenRouter) या API कुंजी डालें (Gemini, Grok, Z.ai के लिए भी)। सेवा देने वाली कंपनी इस्तेमाल का शुल्क ले सकती है। + Ollama, LM Studio.
 2. **Create** में लिखें कि क्या चाहिए, या **Explore** से कोई उदाहरण चुनें।
 3. **Start** दबाएँ। ज़रूरी मॉडल पहली बार अपने आप डाउनलोड होते हैं।
 4. **Processes** में काम लाइव देखें और नतीजा सहेजें।

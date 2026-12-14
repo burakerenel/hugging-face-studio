@@ -40,7 +40,7 @@ python3 scripts/install.py        # Windows: py scripts\install.py
 
 ## 快速开始
 
-1. 打开 **Settings** 连接账户：可通过浏览器登录（Claude Console、ChatGPT、OpenRouter），也可使用 API 密钥（包括 Gemini）。服务商可能会收取费用。
+1. 打开 **Settings** 连接账户：可通过浏览器登录（Claude Console、ChatGPT、OpenRouter），也可使用 API 密钥（包括 Gemini, Grok, Z.ai）。服务商可能会收取费用。 + Ollama, LM Studio.
 2. 在 **Create** 中写下需求，或在 **Explore** 中选择一个示例。
 3. 点击 **Start**。所需模型会在首次使用时自动下载。
 4. 在 **Processes** 中实时查看进度并保存结果。

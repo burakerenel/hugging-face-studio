@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import (
+    __version__,
     atlas,
     auth,
     brands,
@@ -53,6 +54,8 @@ from . import (
     cluster,
     datasets,
     dictation,
+    experience,
+    favorites,
     hardware,
     hub,
     knowledge,
@@ -67,6 +70,7 @@ from . import (
     runs,
     theme,
     timing,
+    update,
     usage,
 )
 from . import store as model_store
@@ -74,11 +78,14 @@ from .bridge import Bridge
 from .computers import ComputersPage
 from .console import Console, sentence
 from .explore import TYPICAL, ExplorePage, FlowCard, all_flows, estimate
+from .flowpicker import FlowPicker, PlacePicker
 from .hubpage import HubPage, LuckyDialog, tag_name
 from .i18n import TEXT, pick, set_language, tr
 from .insight import KnowledgePage, SystemPage, UsagePage
 from .live import Backdrop, History, Sampler, Spark, Toast, fade_from, logo
+from .monitor import rate
 from .preferences import SettingsPage, StoragePage
+from .preview import PlanPreview
 from .providers import PROVIDERS, MissingCredentials, UsageLimit, connect
 from .recipes import RECIPES, Recipe
 from .schema import KINDS, Candidate, Output, Plan
@@ -117,7 +124,8 @@ class CreatePage(Page):
         self.setAcceptDrops(True)
         self.files: list[Path] = []
         self.recorder, self.transcribing = recorder.Recorder(), False
-        self.flow: Recipe | None = None  # where the text in the prompt comes from
+        self.flow = FlowPicker()
+        self.place = PlacePicker()
         settings = window.settings
 
         self.subtitle = label(name="muted")
@@ -125,6 +133,7 @@ class CreatePage(Page):
         self.prompt.setObjectName("prompt")
         self.prompt.setFixedHeight(92)
         self.prompt.setTabChangesFocus(True)
+        self.prompt.textChanged.connect(self._typed)
         self.prompt.setAcceptDrops(False)  # files dropped on the text belong to the page, which attaches them
         self.attached = QHBoxLayout()
         self.attached.setSpacing(8)
@@ -150,7 +159,8 @@ class CreatePage(Page):
         luck.clicked.connect(lambda: self.window_.feel_lucky())
         for keys in ("Ctrl+Return", "Ctrl+Enter"):
             QShortcut(QKeySequence(keys), self, activated=self.start)
-        hero = Card(column(self.prompt, self.attached,
+        self.flow.changed.connect(self._flow_picked)
+        hero = Card(column(self.prompt, self.attached, row((self.flow, 1), self.place),
                            row(attach, self.mic, self.model, self.know, 1, self.speed, self.go),
                            margins=(18, 16, 14, 14)), name="hero")
         self.note = label(name="muted")
@@ -271,7 +281,7 @@ class CreatePage(Page):
         page.reload(page.base.id if page.base else chosen)
 
     def use(self, recipe: Recipe, start: bool) -> None:
-        self.flow = recipe
+        self.flow.choose(recipe, picked=False)
         self.prompt.setPlainText(pick(recipe.prompt))
         self.set_files([f for f in self.files if media.kind_of(f) == recipe.needs])
         if recipe.needs and not self.files and not self.choose_file(recipe.needs):
@@ -280,6 +290,24 @@ class CreatePage(Page):
             self.start()
         else:
             self.prompt.setFocus()
+
+    def _flow_picked(self) -> None:
+        """A flow chosen from the menu brings an example along when nothing is written yet."""
+        flow = self.flow.flow
+        if flow and self.flow.picked:
+            if not self.prompt.toPlainText().strip():
+                self.prompt.setPlainText(flow.request if isinstance(flow, favorites.Favorite) else pick(flow.prompt))
+                self.prompt.selectAll()
+            self.prompt.setFocus()
+
+    def _typed(self) -> None:
+        """The flow of a card belongs to its text: when that is gone, the flow is too."""
+        if self.flow.flow and not self.flow.picked and not self.prompt.toPlainText().strip():
+            self.flow.choose(None)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.place.reload()
 
     def set_speed(self, speed: str) -> None:
         self.window_.settings.speed = speed
@@ -334,9 +362,14 @@ class CreatePage(Page):
         if not request:
             self.prompt.setFocus()
             return
-        flow = self.flow if self.flow and request == pick(self.flow.prompt).strip() else None
-        if self.window_.launch(request, self.files, steps=flow.tasks if flow else ()):
-            self.flow = None
+        flow = self.flow.flow
+        if flow and flow.needs and not self.files and not self.choose_file(flow.needs):
+            return
+        if flow and not self.flow.picked and request != pick(flow.prompt).strip():
+            flow = None  # the text of the card was changed into something else
+        if self.window_.launch(request, self.files, steps=flow.tasks if flow else (), target=self.place.currentData(),
+                               flow=flow.steps if isinstance(flow, favorites.Favorite) else ()):
+            self.flow.choose(None)
             self.prompt.clear()
             self.set_files([])
 
@@ -449,7 +482,9 @@ class RunsPage(Page):
 
         self.result = ResultView()
         self.save = button(tr("save_as"), "save")
-        self.save.clicked.connect(self.result.save_as)
+        self.save.setMenu(QMenu(self.save))
+        self.save.menu().aboutToShow.connect(lambda: self.result.fill_formats(self.save.menu()))
+        self.result.said.connect(window.notify)
         self.folder = button(tr("open_folder"), "folder")
         self.folder.clicked.connect(self.result.reveal)
         self.reuse = button(tr("use_result"), "create")
@@ -483,7 +518,10 @@ class RunsPage(Page):
         detail = QWidget()
         detail.setObjectName("page")
         head = row(back, (column(self.title, self.facts, spacing=2), 1), self.stop, self.rerun, spacing=12)
-        detail.setLayout(column(head, (split, 1), spacing=14, margins=(20, 16, 24, 18)))
+        self.plan = PlanPreview(window.settings.preview)
+        self.plan.started.connect(self._approve)
+        self.plan.stopped.connect(window.stop)
+        detail.setLayout(column(head, self.plan, (split, 1), spacing=14, margins=(20, 16, 24, 18)))
 
         self.stack = QStackedWidget()
         self.stack.addWidget(overview)
@@ -550,7 +588,11 @@ class RunsPage(Page):
     def _facts(self) -> None:
         run = self.run
         queued = run in self.window_.queue
-        facts = [tr("state_queued" if queued else f"state_{run.state}")]
+        waits = run is self.window_.active and self.window_.director and self.window_.director.draft
+        facts = [tr("state_queued" if queued else "state_asks" if waits else f"state_{run.state}")]
+        if waits:
+            self.facts.setText("  ·  ".join([*facts, run.model]))
+            return
         if not queued:
             facts.append(timing.human(run.elapsed))
             if run.state == "running" and len(run.nodes) > 1:
@@ -567,6 +609,8 @@ class RunsPage(Page):
             return
         self.title.setText(run.title)
         self._facts()
+        director = self.window_.director if run is self.window_.active else None
+        self.plan.show_draft(director.draft if director else None, director.propose if director else None)
         self.stop.setVisible(run is self.window_.active)
         self.rerun.setVisible(run.state != "running")
         self.graph.show_run(run)
@@ -595,6 +639,14 @@ class RunsPage(Page):
                     self._describe(newest.step_id)
         if self.chosen:
             self._describe(self.chosen)
+
+    def _approve(self, picks: dict[str, str]) -> None:
+        settings = self.window_.settings
+        if settings.preview != self.plan.always.isChecked():
+            settings.preview = self.plan.always.isChecked()
+            settings.save()
+        if self.window_.director:
+            self.window_.director.approve(picks)
 
     def _show(self, output: Output, play: bool = False) -> None:
         key = f"{output.step_id}|{self.run.state if play else ''}"
@@ -667,7 +719,7 @@ class RunsPage(Page):
     def _rerun(self) -> None:
         run = self.run
         self.window_.launch(run.request, [Path(f["path"]) for f in run.files], run.speed, run.knowledge,
-                            tuple(run.steps))
+                            tuple(run.steps), flow=tuple(run.flow), target=run.target)
 
     def _reuse(self) -> None:
         if path := self.result.path:
@@ -1268,10 +1320,14 @@ class Window(QMainWindow):
         self.hw = hardware.detect()
         self.candidates: list[Candidate] = []
         self.runs = runs.load_all()
+        favorites.begin(self.runs)
+        experience.begin(self.runs)
         self.queue: list[runs.Run] = []
         self.notified: runs.Run | None = None  # what the last notification was about
         self.active: runs.Run | None = None
         self.director: runs.Director | None = None
+        self.called = False  # whether the user was told that the plan waits for them
+        self.release: update.Release | None = None  # newer than this version
         self.job: Job | None = None
         self.smart_models: dict[str, list[str]] = {}  # provider -> models offered to this account
         self.linked = [p for p in PROVIDERS if settings.connected(p)]
@@ -1364,9 +1420,15 @@ class Window(QMainWindow):
             spark.setToolTip(tr("system"))
             spark.clicked.connect(lambda: self.go("system"))
         self.disk = label(name="small", wrap=False)
+        self.net = label("↓ 0 KB/s   ↑ 0 KB/s", "small", wrap=False)
+        self.net.setToolTip(tr("net_tip"))
+        self.net.setMinimumWidth(self.net.fontMetrics().horizontalAdvance("↓ 88.8 MB/s   ↑ 88.8 MB/s"))  # stays put
         self.account.clicked.connect(lambda: self.go("settings"))
-        foot.setLayout(row(self.state, self.progress, 1, *self.sparks, self.disk, self.account, spacing=14,
-                           margins=(10, 3, 10, 3)))
+        self.newer = button(icon="save", name="ghost", color=theme.GREEN)
+        self.newer.clicked.connect(self.offer_update)
+        self.show_release()
+        foot.setLayout(row(self.state, self.progress, 1, self.newer, *self.sparks, self.net, self.disk,
+                           self.account, spacing=12, margins=(10, 3, 10, 3)))
         center = QWidget()
         center.setLayout(column((row(side, (self.stack, 1), spacing=0), 1), foot, spacing=0))
         self.setCentralWidget(center)
@@ -1383,6 +1445,8 @@ class Window(QMainWindow):
         old = self.centralWidget()
         page = next(n for n, w in self.pages.items() if w is self.stack.currentWidget())
         prompt, files, run = self.create_page.prompt.toPlainText(), self.create_page.files, self.runs_page.run
+        flow, picked = self.create_page.flow.flow, self.create_page.flow.picked
+        place = self.create_page.place.currentData()
         picture, searched = self.grab(), bool(self.models_page.job)
         self.settings_page.cancel.set()
         self.explore_page.drawing = False
@@ -1397,6 +1461,8 @@ class Window(QMainWindow):
         old.deleteLater()
         self.create_page.prompt.setPlainText(prompt)
         self.create_page.set_files(files)
+        self.create_page.flow.choose(flow, picked)
+        self.create_page.place.setCurrentIndex(max(0, self.create_page.place.findData(place)))
         if run:
             self.runs_page.open(run)
         self.go(page, fade=False)
@@ -1416,6 +1482,60 @@ class Window(QMainWindow):
                 self.go("create")
         self.runs_page.console.set_advanced(on)
         self.computers_page.show_map()
+
+    # --- Updates ---
+    def look_for_update(self, asked: bool = False) -> None:
+        """Ask GitHub for a newer release. `asked`: the user wants to know the answer in any case."""
+        if not (asked or self.settings.updates):
+            return
+
+        def done(release: update.Release | None) -> None:
+            self.release = release
+            self.show_release()
+            if asked:
+                self.offer_update() if release else self.notify(tr("update_none", __version__))
+
+        background(self, lambda: update.newest(__version__), done,
+                   lambda e: self.notify(tr("update_failed", e)) if asked else None)
+
+    def show_release(self) -> None:
+        self.newer.setVisible(bool(self.release))
+        if self.release:
+            self.newer.setText(tr("update_to", self.release.version))
+
+    def offer_update(self) -> None:
+        release = self.release
+        if not release:
+            return
+        box = QMessageBox(QMessageBox.Icon.Information, "Hugging Face Studio", tr("update_ready", release.version),
+                          parent=self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setInformativeText(tr("update_how", __version__))
+        box.setDetailedText(release.notes)
+        now = box.addButton(tr("update_now"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(tr("update_later"), QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is not now:
+            return
+        if self.busy or self.queue or (self.node and self.node.jobs):
+            self.notify(tr("update_busy"))
+            return
+        try:
+            update.begin(release, model_store.paths.home())
+        except update.UpdateError as e:
+            QMessageBox.warning(self, "Hugging Face Studio", tr(e.args[0], *e.args[1:]))
+            if e.args[0] == "update_by_hand":
+                QDesktopServices.openUrl(QUrl(release.page))
+            return
+        self.close()
+
+    def tell_outcome(self) -> None:
+        """After a restart: did the update work?"""
+        if result := update.outcome(model_store.paths.home()):
+            if result.get("ok"):
+                self.notify(tr("update_done", __version__))
+            elif result.get("text") in ("update_failed", "update_changed", "update_by_hand"):
+                QMessageBox.warning(self, "Hugging Face Studio", tr(result["text"], str(result.get("detail", ""))))
 
     def set_look(self, mode: str) -> None:
         if mode != self.settings.theme:
@@ -1473,7 +1593,7 @@ class Window(QMainWindow):
         request = tr("try_request", tag_name(atlas.tag_of(candidate)), candidate.model_id)
         self.go("create")
         page = self.create_page
-        page.flow = None
+        page.flow.choose(None)
         page.prompt.setPlainText(request)
         if start:
             page.start()
@@ -1515,6 +1635,7 @@ class Window(QMainWindow):
 
     def _measured(self, sample) -> None:
         self.history.add(sample)
+        self.net.setText(f"↓ {rate(sample.down)}   ↑ {rate(sample.up)}")
         for spark in self.sparks:
             spark.refresh()
         self.system_page.refresh()
@@ -1590,17 +1711,19 @@ class Window(QMainWindow):
         return False
 
     def launch(self, request: str, files: list[Path], speed: str = "", base: str | None = None,
-               steps: tuple[str, ...] = (), plan: Plan | None = None, by: str = "") -> runs.Run | None:
+               steps: tuple[str, ...] = (), plan: Plan | None = None, by: str = "", flow: tuple[dict, ...] = (),
+               target: str = "") -> runs.Run | None:
         """Queue a request. With `plan` the smart model is not asked; `by` names a sender outside the app."""
         if problem := hardware.runtime_problem(self.hw):
             if not by:  # somebody who is not in front of the screen would wait for ever
                 QMessageBox.warning(self, "Hugging Face Studio", tr(f"runtime_{problem}"))
             return None
-        if not plan and not self.can_think():
-            return None
         run = runs.create(request, files, speed or self.settings.speed, by if plan else self.settings.model,
-                          self.settings.knowledge if base is None else base, steps)
+                          self.settings.knowledge if base is None else base, steps, flow, target or "")
         run.by = by
+        if not plan and not (self.settings.learn and experience.recall(run)) and not self.can_think():
+            runs.delete(run)
+            return None
         if plan:
             self.plans[run.id] = plan
         self.runs.insert(0, run)
@@ -1620,18 +1743,28 @@ class Window(QMainWindow):
         connection, _ = self.smart_model()
         settings, candidates, standards = self.settings, self.candidates, dict(self.settings.standards)
         plan = self.plans.pop(run.id, None)
+        # A known request needs no smart model, so it also works without an account or a connection.
+        learned = experience.recall(run) if settings.learn and not plan and not run.by else None
+        ask = settings.preview and not run.by  # nobody may be there to answer when Claude sends the work
+        self.called = False
 
         def workers() -> list[Candidate]:
             found = candidates or hub.discover(self.hw, *self.param_range())
-            if peers.load():
-                found = peers.extend(found, peers.online())
-            return found if plan else hub.offered(found, hub.standards(found, standards), run.request)
+            helpers = peers.online() if peers.load() else []
+            # A rented computer costs money: it is an option when the user can see the plan or asked for it.
+            found = peers.extend(found, [(p, s) for p, s in helpers if ask or not p.rented or p.id == run.target])
+            if plan:
+                return found
+            standard = hub.standards(found, standards)
+            wanted = " ".join([run.request, *(s["model_id"] for s in run.flow)])
+            return peers.reach(hub.offered(found, standard, wanted), found, helpers, run.target)
 
         self.job = job = Job(self, lambda emit: self.director.direct(
-            None if plan else connect(*connection), self.hw, workers(),
-            settings.check_result, settings.share_previews, plan,
+            None if plan or (learned and not settings.connected()) else connect(*connection), self.hw, workers(),
+            settings.check_result, settings.share_previews, plan, learned,
         ))
-        self.director = runs.Director(run, lambda: job.event.emit("changed", None), peers.online)
+        self.director = runs.Director(run, lambda: job.event.emit("changed", None), peers.online, ask)
+        job.event.connect(self._plan_waits)
         job.event.connect(lambda *_: self.runs_page.update_run() if self.runs_page.run is run else None)
         job.succeeded.connect(lambda _: self._ended(None))
         job.failed.connect(self._ended)
@@ -1639,6 +1772,15 @@ class Window(QMainWindow):
         self.runs_page.open(run)
         job.start()
         self._status()
+
+    def _plan_waits(self, *_) -> None:
+        """Call the user back when the plan is ready and they are somewhere else."""
+        if self.director and self.director.draft and not self.called:
+            self.called = True
+            QApplication.alert(self)
+            if self.settings.notify and not self.isActiveWindow():
+                self.notified = self.active
+                notify.send(tr("state_asks"), self.active.title)
 
     def stop(self) -> None:
         if self.director:
@@ -1673,7 +1815,9 @@ class Window(QMainWindow):
             self.runs_page.update_run()
         self.runs_page.reload()
         self._status()
+        experience.learn(run, self.hw)
         if run.state == "done":
+            favorites.remember(run)
             self.notify(f"{run.title}: {tr('state_done')}")
             QApplication.alert(self)
         if self.settings.notify and run.state in ("done", "failed"):
@@ -1703,7 +1847,8 @@ class Window(QMainWindow):
             node.stop()
         elif on and not self.node:
             node = cluster.Node(self.hw, lambda: hub.discover(self.hw, *self.param_range()),
-                                lambda sender, path: self.file_arrived.emit(sender, str(path)), self.node_changed.emit)
+                                lambda sender, path: self.file_arrived.emit(sender, str(path)), self.node_changed.emit,
+                                public=self.settings.rent)
             try:
                 node.start()
                 self.node = node
@@ -1766,6 +1911,11 @@ def main() -> None:
     window.create_page.prompt.setFocus()
     QTimer.singleShot(0, window.models_page.search)
     QTimer.singleShot(1500, window.explore_page.update_community)
+    QTimer.singleShot(1000, window.tell_outcome)
+    QTimer.singleShot(4000, window.look_for_update)
+    daily = QTimer(window, interval=12 * 3600 * 1000)
+    daily.timeout.connect(window.look_for_update)
+    daily.start()
     code = app.exec()
     # A request to the smart model may still be waiting for its answer; tearing down its thread would abort the process.
     sys.stdout.flush()

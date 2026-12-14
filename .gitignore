@@ -25,3 +25,8 @@ build/
 /received/
 /added.json
 /samples/
+/favorites.json
+/update.json
+/update.log
+/services.json
+/experience.json

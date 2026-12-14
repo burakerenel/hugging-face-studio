@@ -30,6 +30,14 @@ def sentence(entry: dict) -> str:
             return line + (f"  ·  ${used['cost']:.3f}" if used.get("cost") else "")
         except (ValueError, TypeError, AttributeError):
             return text
+    if kind == "cannot":
+        from .preview import why
+
+        try:
+            data = json.loads(text)
+            return tr("say_cannot", data["title"], why(data))
+        except (ValueError, KeyError):
+            return text
     if kind == "result":
         name, _, seconds = text.rpartition("|")
         return tr("say_result", name, timing.human(float(seconds or 0)))
@@ -97,7 +105,8 @@ class Console(QTextBrowser):
         color = {"thinking": theme.KIND["think"], "asking": theme.KIND["think"], "plan": theme.KIND["think"],
                  "answer": theme.KIND["think"], "result": theme.GREEN, "finished": theme.GREEN, "error": theme.RED,
                  "failed": theme.RED, "lost": theme.AMBER, "moved": theme.AMBER, "retry": theme.AMBER,
-                 "download": theme.AMBER, "request": theme.HOVER, "step": theme.TEXT,
+                 "download": theme.AMBER, "cannot": theme.AMBER, "waits": theme.HOVER,
+                 "request": theme.HOVER, "step": theme.TEXT,
                  "placed": theme.HOVER}.get(kind, theme.MUTED)
         key = f"{entry['time']:.6f}"
         line = html.escape(sentence(entry | {"text": text}))

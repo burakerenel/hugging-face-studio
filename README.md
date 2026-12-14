@@ -4,7 +4,7 @@ English · [Deutsch](docs/README.de.md) · [Türkçe](docs/README.tr.md) · [简
 
 **Say what you want. Your computer makes it.**
 
-A smart model (Claude, GPT or Gemini) plans the work and writes the prompts. Small open models from Hugging Face,
+A smart model (Claude, GPT, Gemini, Grok, GLM or your own in Ollama) plans the work and writes the prompts. Small open models from Hugging Face,
 chosen to fit your hardware, do it on your own machine. Once installed, everything happens in the app.
 
 ![The Explore page with ready-made flows](docs/images/explore.png)
@@ -96,17 +96,22 @@ Metal. Other machines run on the CPU, which is slow.
 ## First steps
 
 1. Open **Settings** and connect an account: sign in with the browser (Claude Console, ChatGPT, OpenRouter) or use an
-   API key (Gemini, or any of the others). The provider may charge for usage.
+   API key (Gemini, Grok, Z.ai and others). *Add another service* lists the OpenAI-compatible services from the catalog
+   that OpenCode uses, [models.dev](https://models.dev). The provider may charge for usage.
+   Ollama and LM Studio need no account: the planning then happens on your own computer too. Take a large model; small
+   ones often fail at planning.
 2. Write what you want under **Create**, or pick an example under **Explore**.
 3. Press **Start**. The models it needs download by themselves the first time.
-4. Watch it live under **Processes** and save the result.
+4. Watch it live under **Processes**. **Save as** offers the formats that suit the result, such as MP3, FLAC or M4A for
+   a song.
 
 ![A finished run: the plan, three steps on three computers, and the live journal](docs/images/process.png)
 
 ## The pages
 
 - **Create**: type what you want or dictate it, attach files, pick the smart model and a knowledge base. Dictation is the
-  one built into macOS or Windows.
+  one built into macOS or Windows. Under the text you can pick a flow to follow and the computer that does the work.
+  Finished work becomes a **favorite**: the same tasks with the same models, for something new.
 - **Explore**: flows for every Hugging Face task category, with time and download estimates. Write your own in plain
   words; the smart model turns it into steps.
 - **Hugging Face**: search every public model and see what runs on your computer.
@@ -151,7 +156,33 @@ whoever finishes it first. You can also give a kind of work to one computer, nam
 a step and start it again somewhere else. The Advanced view lists which model runs on which computer.
 
 A helper without a screen can run `python -m hugging_face_studio.cluster`, which prints the code. Connections use TCP port
-47800, are encrypted, and are accepted from local addresses only.
+47800 and are encrypted. Only local addresses and [Tailscale](https://tailscale.com) (100.64.0.0/10) are answered.
+
+When other computers are connected, the plan is shown **before the work starts**: who does what, how long it takes, and why
+a computer cannot do a step, for example because the model needs more memory than its graphics card has. You can give
+each step to another computer there.
+
+### Renting out a computer
+
+A computer with a public address, such as a server, can work for other people. Turn on *Rent this computer out* under
+**Computers**, or use the command line:
+
+```bash
+python -m hugging_face_studio.cluster prices --hour 0.5 --million-io 0.2 --gigabyte 0.05 --thousand-tokens 0.01
+python -m hugging_face_studio.cluster add Ada --credit 10 --address 203.0.113.5   # prints the key, once
+python -m hugging_face_studio.cluster --public                                    # starts the server
+python -m hugging_face_studio.cluster users                                       # use, cost and credit of everybody
+```
+
+The user pastes the key on their **Computers** page. You see for each user the computing time, disk operations (IOPS) and
+what they cost, traffic, tokens, what was paid per 1,000 tokens, and the credit left. Without credit, work stops. The user
+sees their own credit, and a price before work starts.
+
+- Credit is a number. Payments happen outside the app.
+- Give keys only to people you trust: their files are opened on your computer, and you can see what they send. Run it
+  under an account of its own or in a virtual machine, open only TCP port 47800, and keep the app up to date.
+- Users can send work, nothing else. They see no other users, files or addresses.
+- macOS does not tell disk operations, so they cost nothing there. Tokens are counted for language models.
 
 ## Use it from Claude
 
@@ -177,6 +208,25 @@ covers only the main network. Only public models that fit your machine and use a
 cards, models that exceed the video memory can still run by offloading to RAM, more slowly. Pickle files and custom
 repository code are never loaded.
 
+## It learns from finished work
+
+When the same request comes again, the plan that worked is used once more: no smart model, no tokens. If it fails this
+time, the smart model takes over. For new requests the smart model is told which models failed on this computer before and
+what helped. All of this stays in `experience.json` on your computer and can be turned off or deleted in Settings.
+
+**Share your experience** in Settings writes a report of models, errors, what helped and speed, shows it to you and opens
+it as an issue on GitHub. Nothing is sent by itself. It contains no requests, file names or computer names.
+
+## Updates
+
+The app looks for a new [release](https://github.com/burakerenel/hugging-face-studio/releases) twice a day and shows a button
+at the bottom. One click closes the app, updates it and opens it again. If installing fails it goes back to the version
+before. Your files and settings stay, and a folder with changes of your own is left alone. This needs an installation made
+with Git. The check can be turned off in Settings.
+
+For maintainers: raise `__version__` in `src/hugging_face_studio/__init__.py`, push, and publish a release on GitHub with
+the matching tag, such as `v0.2.0`.
+
 ## Storage
 
 Models are plain folders under `models/` in the app folder, results are under `outputs/`. Set `HUGGING_FACE_STUDIO_HOME` to move
@@ -190,7 +240,7 @@ text from attached documents, the columns and first rows of attached tables, lab
 pictures and videos are sent too, unless you turn that off in Settings. Full media files and the local models stay on
 your own computers. Keys are kept in the macOS Keychain or Windows Credential Manager.
 
-A connected helper receives the files and prompts of the steps it runs. While the connection to Claude is on, Claude can
+A connected helper receives the files and prompts of the steps it runs. The owner of a rented computer can read them. While the connection to Claude is on, Claude can
 read results, see small previews unless you turned those off, and use files you name.
 
 ## Community flows
@@ -201,9 +251,11 @@ request. Enter `burakerenel/hugging-face-studio` under Settings to receive updat
 
 ## Status
 
-Early version, tested on an Apple M3 with 16 GB. Installing and starting the app also work on
-Windows 11 with an NVIDIA GTX 1650 Ti (4 GB), where the installer picked the CUDA build of PyTorch. Making things on
-Windows and NVIDIA GPUs has not been tested yet; reports are welcome. Work across computers has so far been tested between separate processes on one Mac only. The interface is in English and Turkish.
+Early version, developed on an Apple M3 with 16 GB. Installing and starting the app also work on Windows 11 with an NVIDIA
+GTX 1650 Ti (4 GB), where the installer picked the CUDA build of PyTorch. Making things on Windows and NVIDIA GPUs has
+hardly been tested; reports are welcome. Renting out has been tested between separate processes on one Mac, not on a
+server on the internet. The services besides Claude, GPT, Gemini and OpenRouter have been tested against a stand-in, not
+with real accounts. The interface is in English and Turkish.
 
 ## Development
 
@@ -218,9 +270,12 @@ Windows and NVIDIA GPUs has not been tested yet; reports are welcome. Work acros
 | `atlas.py`, `hubpage.py` | Search across all of Hugging Face, and the lucky draw |
 | `pipelines.py`, `engines.py`, `engines_more.py`, `engines_open.py` | How each model family runs. Add new ones here |
 | `tools.py`, `labs.py` | Built-in tools: video, sound, tables, graphs, learning |
-| `planner.py`, `providers.py`, `usage.py` | Prompts and plan checks; provider clients; token log |
+| `planner.py`, `providers.py`, `compatible.py`, `usage.py` | Prompts and plan checks; provider clients; token log |
+| `experience.py`, `favorites.py`, `flowpicker.py` | Learned plans and lessons; favorites and how they are picked |
+| `preview.py`, `export.py`, `update.py` | Plan before the start; formats; updates from GitHub |
 | `runs.py`, `runner.py`, `worker.py` | Runs, steps and the processes they run in |
 | `cluster.py`, `peers.py`, `computers.py`, `clustermap.py` | Helper computers: server, client, page and map |
+| `rent.py`, `rentcard.py` | Renting out: keys, prices, credit and ledger |
 | `bridge.py`, `mcp_server.py`, `connect_claude.py` | Use from Claude over MCP |
 | `recipes.py`, `flows.py`, `categories.py` | Examples, own and community flows, task categories |
 | `gui.py`, `console.py`, `explore.py`, `insight.py`, `live.py`, `widgets.py`, `theme.py` | Interface |

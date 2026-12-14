@@ -1,5 +1,6 @@
 """Settings and storage screens."""
 
+import html
 import re
 import threading
 import time
@@ -10,12 +11,16 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QTableWidgetItem,
@@ -23,11 +28,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import auth, connect_claude, flows, notify, paths, store
-from .i18n import tr
-from .providers import PROVIDERS, connect
+from . import __version__, auth, compatible, connect_claude, experience, flows, notify, paths, store
+from .i18n import TEXT, tr
+from .providers import PROVIDERS, add_service, connect
 from .settings import get_key, set_key
-from .widgets import Job, button, column, label, scroll, table
+from .widgets import Job, background, button, column, label, row, scroll, table
 
 
 class StoragePage(QWidget):
@@ -100,7 +105,7 @@ class StoragePage(QWidget):
     def select_old(self) -> None:
         old = store.select_prune(self.models, older_than_days=self.days.value()) if self.days.value() else self.models
         self.table.blockSignals(True)
-        for row, model in enumerate(self.models):
+        for line, model in enumerate(self.models):
             first = QTableWidgetItem(model.repo)
             first.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
             first.setCheckState(Qt.CheckState.Checked if model in old else Qt.CheckState.Unchecked)
@@ -108,10 +113,10 @@ class StoragePage(QWidget):
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(model.last_used))
             last = QTableWidgetItem(tr("days_ago", age) if age > 0 else tr("today"))
             last.setToolTip(when)
-            self.table.setItem(row, 0, first)
-            self.table.setItem(row, 1, QTableWidgetItem(f"{model.size / 1e9:.2f} GB"))
-            self.table.setItem(row, 2, last)
-            self.table.setItem(row, 3, QTableWidgetItem(tr("state_ready" if model.complete else "state_partial")))
+            self.table.setItem(line, 0, first)
+            self.table.setItem(line, 1, QTableWidgetItem(f"{model.size / 1e9:.2f} GB"))
+            self.table.setItem(line, 2, last)
+            self.table.setItem(line, 3, QTableWidgetItem(tr("state_ready" if model.complete else "state_partial")))
         self.table.blockSignals(False)
         self.update_button()
 
@@ -141,6 +146,88 @@ class StoragePage(QWidget):
         self.window_.models_page.search()
 
 
+class ShareDialog(QDialog):
+    """Shows the report word for word. The user can change it, and sends it on GitHub with their own account."""
+
+    def __init__(self, page: "SettingsPage"):
+        super().__init__(page)
+        self.setWindowTitle(tr("experience_share"))
+        self.setMinimumSize(720, 560)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.text = QPlainTextEdit(experience.report(page.window_.hw))
+        copy, send = button(tr("copy"), "save"), button(tr("experience_open"), "hub", "primary", color="white")
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(self.text.toPlainText()))
+        send.clicked.connect(self.send)
+        self.setLayout(column(label(tr("experience_share"), "h2"), label(tr("experience_hint"), "muted"),
+                              (self.text, 1), row(1, copy, send), margins=(22, 20, 22, 18), spacing=10))
+
+    def send(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromEncoded(experience.issue_url(self.text.toPlainText()).encode()))
+        self.accept()
+
+
+class ServiceDialog(QDialog):
+    """Every service from the catalog that OpenCode uses, or an address of one's own."""
+
+    def __init__(self, page: "SettingsPage", add):
+        super().__init__(page)
+        self.add, self.items = add, {}
+        self.setWindowTitle(tr("service_add"))
+        self.setMinimumSize(620, 560)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.search = QLineEdit(placeholderText=tr("service_search"))
+        self.search.textChanged.connect(self.show_items)
+        self.list = QListWidget()
+        self.list.itemDoubleClicked.connect(lambda _: self.take())
+        self.note = label(tr("service_loading"), "muted")
+        take = button(tr("service_take"), "plus", "primary", color="white")
+        take.clicked.connect(self.take)
+        self.name = QLineEdit(placeholderText=tr("service_name"))
+        self.url = QLineEdit(placeholderText="http://192.168.1.20:11434")
+        own = button(tr("service_take"), "plus")
+        own.clicked.connect(self.take_own)
+        self.setLayout(column(
+            label(tr("service_add"), "h2"), label(tr("service_hint"), "muted"), self.search, (self.list, 1),
+            row((self.note, 1), take), label(tr("service_own"), "h3"), row((self.name, 1), (self.url, 2), own),
+            margins=(22, 20, 22, 18), spacing=10))
+        background(self, compatible.catalog, self.loaded, lambda e: self.note.setText(str(e)))
+
+    def loaded(self, items: dict[str, dict]) -> None:
+        self.items = {k: v for k, v in items.items() if k not in compatible.OWN}
+        self.note.setText(tr("service_count", len(self.items)))
+        self.show_items()
+
+    def show_items(self) -> None:
+        wanted = self.search.text().strip().casefold()
+        self.list.clear()
+        for key, item in sorted(self.items.items(), key=lambda i: i[1]["name"].casefold()):
+            if wanted in f"{key} {item['name']} {item['url']}".casefold():
+                line = QListWidgetItem(f"{item['name']}   ·   {item['url']}")
+                line.setData(Qt.ItemDataRole.UserRole, key)
+                self.list.addItem(line)
+        self.list.setCurrentRow(0)
+
+    def take(self) -> None:
+        if line := self.list.currentItem():
+            key = line.data(Qt.ItemDataRole.UserRole)
+            item = self.items[key]
+            page = item["doc"] if item["doc"].startswith("https://") else ""
+            self.add(key, {"name": item["name"], "url": item["url"], "env": item["env"], "page": page, "local": False})
+            self.accept()
+
+    def take_own(self) -> None:
+        try:
+            url = compatible.read_url(self.url.text())
+        except ValueError:
+            self.note.setText(tr("service_bad_url"))
+            return
+        host = compatible.urlsplit(url).hostname or ""
+        name = self.name.text().strip()[:40] or host
+        key = "own-" + (re.sub(r"[^a-z0-9]+", "-", f"{name} {host}".lower()).strip("-") or "service")
+        self.add(key, {"name": name, "url": url, "env": "", "page": "", "local": compatible.near(host)})
+        self.accept()
+
+
 class SettingsPage(QWidget):
     def __init__(self, window):
         super().__init__()
@@ -157,6 +244,8 @@ class SettingsPage(QWidget):
         for provider, info in PROVIDERS.items():
             self.provider.addItem(info.name, provider)
         self.provider.setCurrentIndex(self.provider.findData(settings.provider))
+        more = button(tr("service_add"), "plus", "ghost")
+        more.clicked.connect(self.add_service)
         self.state = label()
         self.about = label(name="muted")
         self.about.setOpenExternalLinks(True)
@@ -189,7 +278,7 @@ class SettingsPage(QWidget):
         smart = QGroupBox(tr("smart_model"))
         form = QFormLayout(smart, fieldGrowthPolicy=QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         form.setVerticalSpacing(12)
-        form.addRow(tr("provider"), self.provider)
+        form.addRow(tr("provider"), self._row(self.provider, more))
         form.addRow("", self.state)
         form.addRow("", self.about)
         form.addRow("", buttons)
@@ -222,6 +311,17 @@ class SettingsPage(QWidget):
         line.addWidget(test)
         line.addStretch()
         form.addRow("", line)
+        self.preview = QCheckBox(tr("preview_always"), checked=settings.preview)
+        form.addRow("", self.preview)
+        self.updates = QCheckBox(tr("update_check"), checked=settings.updates)
+        look = button(tr("update_look"), "again", "ghost")
+        look.clicked.connect(lambda: self.window_.look_for_update(True))
+        line = QHBoxLayout()
+        line.addWidget(self.updates)
+        line.addWidget(look)
+        line.addWidget(label(tr("update_version", __version__), "muted"))
+        line.addStretch()
+        form.addRow("", line)
         self.community = QLineEdit(settings.community, placeholderText="owner/repository")
         form.addRow(tr("community_repo"), self.community)
         form.addRow("", self._note("community_note"))
@@ -245,6 +345,24 @@ class SettingsPage(QWidget):
         form.addRow("", line)
         form.addRow("", self.mcp_message)
 
+        learned = QGroupBox(tr("experience"))
+        form = QFormLayout(learned, fieldGrowthPolicy=QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form.setVerticalSpacing(10)
+        self.learn = QCheckBox(tr("experience_use"), checked=settings.learn)
+        self.learned = label(name="muted", wrap=False)
+        share = button(tr("experience_share"), "share")
+        share.clicked.connect(lambda: ShareDialog(self).open())
+        forget = button(tr("experience_forget"), "trash", "ghost")
+        forget.clicked.connect(self.forget_experience)
+        form.addRow("", self._note("experience_note"))
+        form.addRow("", self.learn)
+        form.addRow("", self.learned)
+        line = QHBoxLayout()
+        line.addWidget(share)
+        line.addWidget(forget)
+        line.addStretch()
+        form.addRow("", line)
+
         body = QWidget()
         self.setLayout(column(scroll(body)))
         layout = QVBoxLayout(body)
@@ -252,6 +370,7 @@ class SettingsPage(QWidget):
         layout.addWidget(label(tr("settings"), "h1"))
         layout.addWidget(smart)
         layout.addWidget(claude)
+        layout.addWidget(learned)
         layout.addWidget(other)
         layout.addStretch()
 
@@ -261,6 +380,9 @@ class SettingsPage(QWidget):
         self.check.toggled.connect(self.save)
         self.share.toggled.connect(self.save)
         self.notify.toggled.connect(self.save)
+        self.preview.toggled.connect(self.save)
+        self.updates.toggled.connect(self.save)
+        self.learn.toggled.connect(self.save)
         self.mcp.toggled.connect(self.allow_claude)
         self.language.currentIndexChanged.connect(self.change_language)
         self.community.editingFinished.connect(self.change_community)
@@ -288,9 +410,12 @@ class SettingsPage(QWidget):
         elif settings.uses_chatgpt_plan:
             email = auth.chatgpt.account().get("email")
             self.state.setText(tr("connected_plan", f" ({email})" if email else ""))
+        elif info.local:
+            self.state.setText(tr("connected_local", info.name))
         else:
             self.state.setText(tr("connected_login" if settings.method == "login" else "connected_key"))
-        self.about.setText(tr(f"about_{settings.provider}"))
+        known = f"about_{settings.provider}"
+        self.about.setText(tr(known) if known in TEXT else tr("about_service", html.escape(info.url)))
         self.login.setText(tr(info.login) if info.login else "")
         self.login.setVisible(bool(info.login) and not connected and not waiting)
         self.get_key.setVisible(bool(info.key_url) and not connected and not waiting)
@@ -298,7 +423,7 @@ class SettingsPage(QWidget):
         self.other.setVisible(returning and not waiting)
         self.disconnect_button.setVisible(connected and not waiting)
         self.cancel_button.setVisible(waiting)
-        self.key_row.setVisible(bool(info.key_url) and not connected)
+        self.key_row.setVisible(bool(info.key_url or (info.url and not info.local)) and not connected)
         self.provider.setEnabled(not waiting)
         self.refresh.setEnabled(connected and not waiting)
         self.model.blockSignals(True)
@@ -307,6 +432,29 @@ class SettingsPage(QWidget):
         self.model.setCurrentText(settings.model)
         self.model.blockSignals(False)
         self.window_.account_changed()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        known = experience.load()
+        self.learned.setText(tr("experience_count", len(known["plans"]), len(known["lessons"])))
+
+    def forget_experience(self) -> None:
+        if QMessageBox.question(self, "Hugging Face Studio", tr("experience_sure")) == QMessageBox.StandardButton.Yes:
+            experience.forget()
+            self.learned.setText(tr("experience_count", 0, 0))
+
+    def add_service(self) -> None:
+        """Pick one of the services in the catalog, or type an address."""
+        def add(key: str, service: dict) -> None:
+            settings = self.window_.settings
+            settings.services[key] = service
+            add_service(key, **service)
+            if self.provider.findData(key) < 0:
+                self.provider.addItem(service["name"], key)
+            self.provider.setCurrentIndex(self.provider.findData(key))
+            settings.save()
+
+        ServiceDialog(self, add).open()
 
     def change_provider(self) -> None:
         self.window_.settings.provider = self.provider.currentData()
@@ -323,6 +471,8 @@ class SettingsPage(QWidget):
         settings.share_previews = self.share.isChecked()
         settings.language = self.language.currentData()
         settings.notify = self.notify.isChecked()
+        settings.preview, settings.updates = self.preview.isChecked(), self.updates.isChecked()
+        settings.learn = self.learn.isChecked()
         settings.save()
 
     # --- Claude uses the app ---
@@ -392,6 +542,12 @@ class SettingsPage(QWidget):
 
     def sign_in(self, another_account: bool = False) -> None:
         provider = self.window_.settings.provider
+        if PROVIDERS[provider].local:  # nothing to sign in to: it only has to be open and have a model
+            def found(models: list[str]) -> None:
+                self.connected("local") if models else self.message.setText(tr("local_empty"))
+
+            self._run(lambda: connect(provider, "local", None).list_models(), found, tr("local_looking"))
+            return
 
         def work():
             if provider == "openai":
@@ -441,7 +597,7 @@ class SettingsPage(QWidget):
                 return auth.chatgpt.sign_out()
             if method == "login" and provider == "claude":
                 auth.claude_console.sign_out()
-            else:
+            elif method != "local":
                 set_key(provider, "")
             return True
 

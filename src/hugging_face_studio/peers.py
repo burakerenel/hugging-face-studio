@@ -1,4 +1,8 @@
-"""The other side of cluster.py: find helper computers, connect to them and give them steps of a run."""
+"""The other side of cluster.py: find helper computers, connect to them and give them steps of a run.
+
+A helper is the user's own computer, connected with a code, or one they rent, connected with a key. A rented one costs
+money, so it gets a step only when the user chose it for that.
+"""
 
 import hashlib
 import hmac
@@ -17,8 +21,9 @@ from urllib.parse import quote
 
 import psutil
 
-from . import cluster, timing
+from . import cluster, pipelines, rent, timing
 from .cluster import CHUNK, PORT, PROTOCOL, Refused
+from .hardware import Hardware
 from .runner import Cancelled, StepFailed
 from .schema import TASKS, Candidate, Output, Step
 
@@ -43,6 +48,8 @@ class Peer:
     fingerprint: str
     token: str
     label: str = ""  # what the user calls it
+    others: tuple[str, ...] = ()  # more addresses of the same computer, such as the one in Tailscale
+    rented: bool = False
 
     @property
     def title(self) -> str:
@@ -51,8 +58,8 @@ class Peer:
 
 def load() -> list[Peer]:
     try:
-        return [Peer(**p) for p in cluster.read_json("helpers.json", [])]
-    except TypeError:
+        return [Peer(**p | {"others": tuple(p.get("others", ()))}) for p in cluster.read_json("helpers.json", [])]
+    except (TypeError, AttributeError):
         return []
 
 
@@ -189,7 +196,25 @@ def connect(host: str, port: int, code: str) -> Peer:
             raise WrongCode
     except Refused as e:
         raise WrongCode if e.status == 403 else e from e
-    peer = Peer(str(answer["id"]), str(answer["name"])[:60], host, port, fingerprint, str(answer["token"]))
+    return _add(Peer(str(answer["id"]), str(answer["name"])[:60], host, port, fingerprint, str(answer["token"])))
+
+
+def connect_rented(key: str) -> Peer:
+    """Connect with the key its owner sent. The certificate is part of the key, so nobody can pretend to be it."""
+    host, port, fingerprint, token = rent.read_invitation(key)
+    peer = Peer("", "", host, port, fingerprint, token, rented=True)
+    try:
+        state = ask(peer, "GET", "/status", timeout=10)
+    except Refused as e:
+        raise WrongCode if e.status == 401 else e from e
+    if state.get("protocol") != PROTOCOL:
+        raise Refused(400, "version")
+    if state["id"] == cluster.identity()["id"]:
+        raise Refused(400, "self")
+    return _add(replace(peer, id=str(state["id"]), name=str(state["name"])[:60]))
+
+
+def _add(peer: Peer) -> Peer:
     old = next((p.label for p in load() if p.id == peer.id), "")
     peer = replace(peer, label=old)
     _keep(lambda known: [*(p for p in known if p.id != peer.id), peer])
@@ -212,16 +237,38 @@ def survey() -> list[tuple[Peer, dict | None]]:
         return []
     with ThreadPoolExecutor(8) as pool:
         states = list(pool.map(look, known))
-    if None in states:
+    for i, (peer, state) in enumerate(zip(known, states, strict=True)):
+        if state:
+            others = tuple(a for a in map(str, state.get("addresses", ())) if a != peer.host and cluster.is_local(a))
+            if not peer.rented and others and set(others) != set(peer.others):
+                known[i] = _moved(replace(peer, others=others))
+        elif moved := _elsewhere(peer):
+            known[i], states[i] = moved
+    if any(s is None and not p.rented for p, s in zip(known, states, strict=True)):
         places = {f["id"]: f for f in find(0.8)}
         for i, (peer, state) in enumerate(zip(known, states, strict=True)):
             place = places.get(peer.id)
             if state is None and place and (place["host"], place["port"]) != (peer.host, peer.port):
                 moved = replace(peer, host=place["host"], port=place["port"])
                 if (state := look(moved)) is not None:  # its certificate proves that it is the same computer
-                    known[i], states[i] = moved, state
-                    _keep(lambda all_, m=moved: [m if p.id == m.id else p for p in all_])
+                    known[i], states[i] = _moved(moved), state
     return list(zip(known, states, strict=True))
+
+
+def _moved(peer: Peer) -> Peer:
+    """Remember where a computer is, without undoing a new name."""
+    _keep(lambda known: [replace(p, host=peer.host, port=peer.port, others=peer.others) if p.id == peer.id else p
+                         for p in known])
+    return peer
+
+
+def _elsewhere(peer: Peer) -> tuple[Peer, dict] | None:
+    """Try the other addresses: away from home the one in Tailscale still works."""
+    for host in peer.others:
+        moved = replace(peer, host=host, others=(*(o for o in peer.others if o != host), peer.host))
+        if state := look(moved, 2):
+            return _moved(moved), state
+    return None
 
 
 def online() -> list[tuple[Peer, dict]]:
@@ -326,17 +373,38 @@ def extend(candidates: list[Candidate], helpers: list[tuple[Peer, dict]]) -> lis
     return [replace(c, mode="remote") if not c.mode and (c.task, c.model_id) in there else c for c in candidates]
 
 
+def reach(offered: list[Candidate], found: list[Candidate], helpers: list[tuple[Peer, dict]],
+          target: str) -> list[Candidate]:
+    """When the user picked a computer that is too small for a standard model, also offer one that it can run."""
+    state = next((s for p, s in helpers if p.id == target), None)
+    if not state:
+        return offered
+    there = {(m["task"], m["model_id"]) for m in state["models"]}
+    covered, extra = {c.task for c in offered if (c.task, c.model_id) in there}, []
+    for c in found:
+        if c.mode and c.task not in covered and (c.task, c.model_id) in there and any(o.task == c.task
+                                                                                     for o in offered):
+            covered.add(c.task)
+            extra.append(c)
+    return [*offered, *extra]
+
+
 def spread(repo: str, tag: str) -> None:
     """Tell the helpers about a model found on Hugging Face; each decides by itself whether it can run it."""
     for peer, _ in online():
+        if peer.rented:
+            continue  # its owner decides what is on it
         try:
             ask(peer, "POST", "/models", {"repo": repo, "tag": tag}, timeout=60)
         except (Lost, Refused):
             pass  # too large for it, or away
 
 
-def wishes(steps: list[Step], chosen: dict, helpers: list[tuple[Peer, dict]]) -> dict[str, str]:
-    """Where the user wants steps to run: step -> id of a helper, or HERE. A name in the request beats the roles."""
+def wishes(steps: list[Step], chosen: dict, helpers: list[tuple[Peer, dict]], target: str = "") -> dict[str, str]:
+    """Where the user wants steps to run: step -> id of a helper, or HERE.
+
+    A name in the request comes first, then the computer picked for the whole request (`target`), then the roles.
+    """
     names = {cluster.identity()["name"].casefold(): HERE}
     for peer, _ in helpers:
         names |= {peer.name.casefold(): peer.id, peer.title.casefold(): peer.id}
@@ -344,15 +412,39 @@ def wishes(steps: list[Step], chosen: dict, helpers: list[tuple[Peer, dict]]) ->
     given = roles()
     for step in steps:
         if step.id in chosen:
-            who = names.get((step.computer or "").strip().casefold()) or given.get(TASKS[step.task].output, "")
+            who = names.get((step.computer or "").strip().casefold()) or target \
+                or given.get(TASKS[step.task].output, "")
             if who in known:
                 result[step.id] = who
     return result
 
 
+def obstacle(candidate: Candidate, state: dict) -> dict | None:
+    """Why a helper cannot run a model: {"why": "memory", "needs", "has"} or {"why": "unknown"}. None: it can."""
+    if any((m["task"], m["model_id"]) == (candidate.task, candidate.model_id) for m in state["models"]):
+        return None
+    try:
+        box = Hardware(**{k: v for k, v in state["hardware"].items() if k != "budget_gb"})
+    except TypeError:
+        return {"why": "unknown"}
+    mode, needs = pipelines.fit(candidate.components, candidate.task, box)
+    return {"why": "unknown"} if mode else {"why": "memory", "needs": needs, "has": box.budget_gb}
+
+
+def seconds_on(state: dict, backend: str, needed: float) -> float:
+    """An estimate for this computer, carried over to a helper."""
+    return needed * timing.BACKEND.get(state["hardware"]["backend"], 1.0) / timing.BACKEND.get(backend, 1.0)
+
+
 def place(steps: list[Step], chosen: dict, seconds: Callable[[Step], float], backend: str,
           helpers: list[tuple[Peer, dict]], wanted: dict[str, str] | None = None) -> dict[str, Peer]:
-    """Which helper does which step; steps that are not listed stay here.
+    """Which helper does which step; steps that are not listed stay here."""
+    return schedule(steps, chosen, seconds, backend, helpers, wanted)[0]
+
+
+def schedule(steps: list[Step], chosen: dict, seconds: Callable[[Step], float], backend: str,
+             helpers: list[tuple[Peer, dict]], wanted: dict[str, str] | None = None) -> tuple[dict[str, Peer], float]:
+    """Places as in place(), and the seconds until everything is done.
 
     Goes through the steps in order and gives each to the computer that would finish it first.
     """
@@ -373,16 +465,17 @@ def place(steps: list[Step], chosen: dict, seconds: Callable[[Step], float], bac
             able = []
         elif mine := [(p, s) for p, s in able if p.id == wish]:
             able, only_there = mine, True
+        else:
+            able = [(p, s) for p, s in able if not p.rented]
         if only_there and able:
             end = float("inf")
         for peer, state in able:
             missing = offers[peer.id][step.task, step.model_id]
-            factor = timing.BACKEND.get(state["hardware"]["backend"], 1.0) / timing.BACKEND.get(backend, 1.0)
-            there = (max(free[peer.id], ready) + needed * factor + TRANSFER
+            there = (max(free[peer.id], ready) + seconds_on(state, backend, needed) + TRANSFER
                      + (timing.download_seconds(missing) if missing else 0.0))
             if there < end:
                 best, end = peer, there
         finished[step.id] = free[best.id if best else ""] = end
         if best:
             result[step.id] = best
-    return result
+    return result, max(finished.values(), default=0.0)

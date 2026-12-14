@@ -40,7 +40,7 @@ Das Installationsprogramm legt `.venv` an und wählt bei einer NVIDIA-Grafikkart
 
 ## Erste Schritte
 
-1. Öffne **Settings** und verbinde ein Konto: Anmeldung im Browser (Claude Console, ChatGPT, OpenRouter) oder API-Schlüssel (auch Gemini). Die Nutzung kann beim Anbieter Kosten verursachen.
+1. Öffne **Settings** und verbinde ein Konto: Anmeldung im Browser (Claude Console, ChatGPT, OpenRouter) oder API-Schlüssel (auch Gemini, Grok, Z.ai). Die Nutzung kann beim Anbieter Kosten verursachen. + Ollama, LM Studio.
 2. Schreibe unter **Create**, was du möchtest, oder wähle unter **Explore** ein Beispiel.
 3. Drücke **Start**. Benötigte Modelle werden beim ersten Mal automatisch heruntergeladen.
 4. Sieh unter **Processes** live zu und speichere das Ergebnis.

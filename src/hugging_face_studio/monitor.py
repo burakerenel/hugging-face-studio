@@ -25,7 +25,17 @@ class Sample:
     read: float = 0.0  # disk, MB/s
     written: float = 0.0
     down: float = 0.0  # network, MB/s
+    up: float = 0.0
     models: float = 0.0  # GB held by the local models' processes
+
+
+TUNNEL = re.compile(r"lo\d*$|utun|tun|tap|wg|bridge|br-|docker|veth|virbr|awdl|llw|.*(loopback|tailscale|vethernet)",
+                    re.IGNORECASE)
+
+
+def rate(megabytes: float) -> str:
+    """Short speed such as 12 KB/s or 3.4 MB/s."""
+    return f"{megabytes:.1f} MB/s" if megabytes >= 1 else f"{megabytes * 1000:.0f} KB/s"
 
 
 class Monitor:
@@ -41,12 +51,15 @@ class Monitor:
         cores = psutil.cpu_percent(percpu=True)
         found = Sample(sum(cores) / max(1, len(cores)), cores, memory.percent,
                        (memory.total - memory.available) / 1e9, swap=psutil.swap_memory().used / 1e9)
-        disk, net, now = psutil.disk_io_counters(), psutil.net_io_counters(), time.monotonic()
-        counts = (disk.read_bytes if disk else 0, disk.write_bytes if disk else 0, net.bytes_recv)
+        disk, now = psutil.disk_io_counters(), time.monotonic()
+        # Tunnels are left out: what goes through them is counted again at the real network card.
+        cards = [c for name, c in psutil.net_io_counters(pernic=True).items() if not TUNNEL.match(name)]
+        counts = (disk.read_bytes if disk else 0, disk.write_bytes if disk else 0, sum(c.bytes_recv for c in cards),
+                  sum(c.bytes_sent for c in cards))
         if self._last:
             spent = max(0.1, now - self._last[0])
-            found.read, found.written, found.down = (max(0, a - b) / 1e6 / spent
-                                                     for a, b in zip(counts, self._last[1], strict=True))
+            found.read, found.written, found.down, found.up = (
+                max(0, a - b) / 1e6 / spent for a, b in zip(counts, self._last[1], strict=True))
         self._last = (now, counts)
         for child in psutil.Process().children(recursive=True):
             try:

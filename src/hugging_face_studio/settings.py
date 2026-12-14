@@ -8,7 +8,7 @@ import keyring
 from keyring.errors import KeyringError
 
 from . import auth, paths
-from .providers import PROVIDERS
+from .providers import PROVIDERS, add_service
 
 SERVICE = "hugging-face-studio"
 
@@ -19,6 +19,7 @@ class Settings:
     provider: str = "openai"
     models: dict[str, str] = field(default_factory=dict)  # connection -> chosen smart model
     methods: dict[str, str] = field(default_factory=dict)  # provider -> login | key, the last one connected
+    services: dict[str, dict] = field(default_factory=dict)  # added by the user: id -> name, url, env, page, local
     min_params_b: float = 0.0
     max_params_b: float = 0.0  # 0: derive from the hardware
     check_result: bool = False  # let the smart model look at every result and improve it
@@ -30,8 +31,13 @@ class Settings:
     community: str = ""  # GitHub repository owner/name with the community list
     notify: bool = True
     share_computer: bool = False  # help other computers on the local network
+    preview: bool = True  # show who does what before the steps start, when other computers are connected
+    rent: bool = False  # answer users with a key from the internet
+    address: str = ""  # under which this computer is reached from there
     advanced: bool = False  # show technical pages and details
     mcp: bool = False  # let Claude on this computer use the app
+    learn: bool = True  # use a plan again when the same request comes back
+    updates: bool = True  # look for a newer release on GitHub
     auto_prune: bool = False
     prune_days: int = 30
     prune_max_gb: int = 0  # 0: no size cap
@@ -45,6 +51,11 @@ class Settings:
             settings = cls(**{"advanced": True} | {k: v for k, v in data.items() if k in known})
         except (OSError, ValueError, AttributeError):
             return cls()
+        for key, service in settings.services.items():
+            try:
+                add_service(key, **service)
+            except TypeError:
+                continue
         if settings.provider not in PROVIDERS:
             settings.provider = "openai"
         return settings
@@ -72,6 +83,8 @@ class Settings:
 
     def connected(self, provider: str = "") -> bool:
         provider = provider or self.provider
+        if PROVIDERS[provider].local:
+            return self.methods.get(provider) == "local"
         if self.methods.get(provider, "key") == "login" and provider in ("openai", "claude"):
             return (auth.chatgpt if provider == "openai" else auth.claude_console).signed_in()
         return bool(get_key(provider))
@@ -87,7 +100,8 @@ def get_key(provider: str) -> str | None:
             return key
     except KeyringError:
         pass
-    return os.environ.get(PROVIDERS[provider].env) or None
+    env = PROVIDERS[provider].env
+    return os.environ.get(env) if env else None
 
 
 def set_key(provider: str, key: str) -> None:

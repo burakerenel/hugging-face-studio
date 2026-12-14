@@ -63,6 +63,11 @@ def record(key: str, load: float, run: float, units: float) -> None:
         _file().write_text(json.dumps(data, indent=1), encoding="utf-8")
 
 
+def measured() -> dict[str, float]:
+    """Seconds per unit of work, by model."""
+    return {name: e["unit"] for name, e in _read().items() if isinstance(e, dict) and "unit" in e}
+
+
 def record_download(megabytes: float, seconds: float) -> None:
     if megabytes < 50 or seconds <= 0:
         return

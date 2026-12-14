@@ -12,6 +12,7 @@ from pathlib import Path
 from . import (
     cluster,
     documents,
+    experience,
     knowledge,
     media,
     paths,
@@ -25,6 +26,7 @@ from . import (
     usage,
 )
 from .hardware import Hardware
+from .i18n import tr
 from .providers import Provider
 from .runner import Cancelled, StepFailed
 from .schema import Candidate, Output, Plan, Step
@@ -76,6 +78,8 @@ class Run:
     model: str = ""
     knowledge: str = ""  # id of the knowledge base in use
     steps: list[str] = field(default_factory=list)  # tasks of the flow it was started from
+    flow: list[dict] = field(default_factory=list)  # the same with models, when it was started from a favorite
+    target: str = ""  # computer picked for the whole request: id of a helper, or peers.HERE
     answer: str = ""
     error: str = ""
     nodes: list[Node] = field(default_factory=list)
@@ -92,6 +96,12 @@ class Run:
     @property
     def outputs(self) -> list[Output]:
         return [Output.from_dict(n.output) for n in self.nodes if n.output]
+
+    @property
+    def empty_handed(self) -> bool:
+        """Steps were tried, and not one of them brought a result."""
+        steps = [n for n in self.nodes if n.step]
+        return bool(steps) and not any(n.output for n in steps)
 
     @property
     def elapsed(self) -> float:
@@ -148,6 +158,8 @@ def load_all() -> list[Run]:
             for node in run.nodes:
                 if node.state in ACTIVE:
                     node.state = "cancelled"
+        if run.state == "done" and run.empty_handed:  # saved by a version that called this done
+            run.state = "failed"
         found.append(run)
     return sorted(found, key=lambda r: r.created, reverse=True)
 
@@ -159,10 +171,10 @@ def delete(run: Run) -> None:
 
 
 def create(request: str, attachments: list[Path], speed: str, model: str, base: str = "",
-           steps: tuple[str, ...] = ()) -> Run:
+           steps: tuple[str, ...] = (), flow: tuple[dict, ...] = (), target: str = "") -> Run:
     slug = re.sub(r"[^a-z0-9]+", "-", request.lower()).strip("-")[:32]
     run = Run(f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}".rstrip("-"), request, request[:70], created=time.time(),
-              speed=speed, model=model, knowledge=base, steps=list(steps))
+              speed=speed, model=model, knowledge=base, steps=list(steps), flow=list(flow), target=target)
     run.folder.mkdir(parents=True)
     for i, source in enumerate(attachments, 1):
         path = run.folder / f"file{i}{source.suffix.lower()}"
@@ -186,8 +198,12 @@ class _Either:
 class Director:
     """Lets the smart model plan, runs the steps, and shows it the results when it asks for them."""
 
-    def __init__(self, run: Run, changed: Callable[[], None], helpers: Callable[[], list] = list):
+    def __init__(self, run: Run, changed: Callable[[], None], helpers: Callable[[], list] = list, ask: bool = False):
         self.run_, self._changed, self._helpers = run, changed, helpers
+        self._ask = ask  # show who does what, and wait for approve(), before the first steps start
+        self.draft: dict | None = None  # what is shown meanwhile, see propose()
+        self._drafted: tuple = ()
+        self._approved, self._picks = threading.Event(), {}
         self._saving = threading.Lock()
         self._extra: list[runner.Fetcher] = []  # downloads for steps that came back from a lost helper
         self.cancelled = threading.Event()
@@ -220,11 +236,76 @@ class Director:
     def places(self, step_id: str) -> list[tuple[str, str]]:
         """Computers on which a step that is not finished could be started again: (id, name)."""
         node, candidate = self.run_.node(step_id), self._chosen.get(step_id)
-        if not candidate or node.state not in ACTIVE:
+        if not candidate or node.state not in ACTIVE or self.draft:
             return []
         here = [] if candidate.mode == "remote" else [(peers.HERE, cluster.identity()["name"])]
         return here + [(peer.id, peer.title) for peer, state in self._arms if any(
             (m["task"], m["model_id"]) == (candidate.task, candidate.model_id) for m in state["models"])]
+
+    # --- The plan, before it starts ---
+    def propose(self, picks: dict[str, str]) -> dict:
+        """Who would do what. `picks` are computers chosen for steps; the others go where they finish first."""
+        steps, chosen, hw = self._drafted
+        seconds = self._estimator(chosen, hw)
+        where, total = peers.schedule(steps, chosen, seconds, hw.backend, self._arms, picks)
+        lines, price, currency = [], 0.0, ""
+        for step in steps:
+            candidate, needed = chosen.get(step.id), seconds(step)
+            place = where[step.id].id if step.id in where else peers.HERE
+            options = [{"id": peers.HERE, "name": cluster.identity()["name"], "seconds": needed, "price": None,
+                        "missing_gb": candidate.missing_gb if candidate else 0.0,
+                        "problem": {"why": "memory", "needs": candidate.peak_gb, "has": hw.budget_gb}
+                        if candidate and candidate.mode == "remote" else None}]
+            for peer, state in self._arms if candidate else ():
+                there = peers.seconds_on(state, hw.backend, needed)
+                missing = next((m["missing_gb"] for m in state["models"] if (m["task"], m["model_id"]) == (
+                    candidate.task, candidate.model_id)), 0.0)
+                rate = (state.get("account") or {}).get("prices", {})
+                cost = there / 3600 * float(rate.get("hour", 0)) if peer.rented else None
+                options.append({"id": peer.id, "name": peer.title, "seconds": there, "missing_gb": missing,
+                                "price": cost, "problem": peers.obstacle(candidate, state)})
+                if cost is not None and place == peer.id:
+                    price, currency = price + cost, str(rate.get("currency", ""))[:4]
+            lines.append({"id": step.id, "title": step.title, "task": step.task, "model_id": step.model_id,
+                          "kind": runner.output_kind(step), "place": place, "options": options})
+        return {"steps": lines, "seconds": total, "price": price, "currency": currency}
+
+    def approve(self, picks: dict[str, str]) -> None:
+        """Start the plan that was shown, with these computers."""
+        self._picks = dict(picks)
+        self._approved.set()
+
+    def _confirm(self, steps: list[Step], chosen, hw, wanted: dict[str, str]) -> dict[str, str]:
+        """Show the plan and wait. Returns the computer the user wants for every step of a model."""
+        self._ask, self._drafted = False, (steps, chosen, hw)
+        for step in steps:  # rented computers cost money, so they are only suggested when nothing else is possible
+            if step.id in chosen and chosen[step.id].mode == "remote" and step.id not in wanted:
+                able = [p for p, s in self._arms if not peers.obstacle(chosen[step.id], s)]
+                if able and all(p.rented for p in able):
+                    wanted = wanted | {step.id: able[0].id}
+        self.draft, began = self.propose(wanted), time.time()
+        self._say("waits")
+        self._changed()
+        while not self._approved.wait(0.2):
+            if self.cancelled.is_set():
+                self.draft = None
+                raise Cancelled
+        self.draft = None
+        self.run_.created += time.time() - began  # waiting for the user is not working time
+        return wanted | self._picks
+
+    def _estimator(self, chosen, hw: Hardware) -> Callable[[Step], float]:
+        return lambda s: timing.estimate(s.task, s.model_id if s.id in chosen else "",
+                                         self._units(s, chosen.get(s.id), self.run_), hw.backend)[0]
+
+    def _explain(self, steps: list[Step], chosen, wanted: dict[str, str], where: dict) -> None:
+        """Say why a step does not run where the user wanted it."""
+        for step in steps:
+            wish = wanted.get(step.id, "")
+            arm = next(((p, s) for p, s in self._arms if p.id == wish), None)
+            if arm and (step.id not in where or where[step.id].id != wish):
+                reason = peers.obstacle(chosen[step.id], arm[1]) or {"why": "unknown"}
+                self._say("cannot", json.dumps({"title": step.title} | reason), arm[0].title, step.id)
 
     def _arm(self, key: str):
         return next((peer for peer, _ in self._arms if peer.id == key), None)
@@ -247,14 +328,18 @@ class Director:
         del self.run_.log[:-1500]
 
     def direct(self, provider: Provider | None, hw: Hardware, candidates: list[Candidate], check_result: bool,
-               show: bool, given: Plan | None = None) -> Run:
-        """`given` is a finished plan, for instance from Claude; then no smart model is asked."""
+               show: bool, given: Plan | None = None, learned: Plan | None = None) -> Run:
+        """`given` is a finished plan, for instance from Claude; then no smart model is asked. `learned` is one that
+        worked for the same request before; the smart model is asked only when it fails this time."""
         run = self.run_
         try:
             self._say("request", run.request, run.by)
-            self._direct(provider, hw, candidates, check_result, show, given)
-            run.state = "done"
-            self._say("finished", f"{time.time() - run.created:.0f}")
+            self._direct(provider, hw, candidates, check_result, show, given, learned)
+            if run.empty_handed:  # the smart model may have explained it, but nothing was made
+                self._finish("failed", next((n.error for n in reversed(run.nodes) if n.error), ""))
+            else:
+                run.state = "done"
+                self._say("finished", f"{time.time() - run.created:.0f}")
         except Cancelled:
             self._finish("cancelled", "")
         except Exception as e:
@@ -305,7 +390,7 @@ class Director:
 
         return listen
 
-    def _direct(self, provider, hw, candidates, check_result, show, given=None) -> None:
+    def _direct(self, provider, hw, candidates, check_result, show, given=None, learned=None) -> None:
         run, people = self.run_, personas.load_all()
         files = []
         for item in run.files:
@@ -328,11 +413,23 @@ class Director:
         self._arms = self._helpers()
         me = {"name": cluster.identity()["name"], "gpu": hw.gpu or hw.cpu, "this_one": True}
         arms = [{"name": p.title, "gpu": s["hardware"]["gpu"] or s["hardware"]["cpu"],
-                 "memory_gb": s["hardware"]["vram_gb"] or s["hardware"]["ram_gb"]} for p, s in self._arms]
+                 "memory_gb": s["hardware"]["vram_gb"] or s["hardware"]["ram_gb"],
+                 "can_run": sorted({c.model_id for c in candidates if c.mode and not peers.obstacle(c, s)})}
+                for p, s in self._arms]
+        me["can_run"] = sorted({c.model_id for c in candidates if c.mode and c.mode != "remote"})
+        target = me["name"] if run.target == peers.HERE else next((p.title for p, _ in self._arms
+                                                                   if p.id == run.target), "")
         if given:
             self._given(given, candidates, files, people, hw)
             return
         history, failure = [], ""
+        if learned:
+            failure = self._again(learned, candidates, files, people, hw)
+            if failure is None:
+                return
+            if failure and not provider:
+                raise StepFailed(failure)
+            history = [learned.model_dump()] if failure else []
         for number in range(MAX_ROUNDS):
             node = Node(f"think{number}", "", run.model, inputs=[n.id for n in run.nodes if n.output], estimate=25,
                         state="thinking", started=time.time())
@@ -348,7 +445,8 @@ class Director:
             try:
                 plan = planner.next_plan(provider, run.model, run.request, hw, candidates, people, files, history,
                                          run.outputs, failure, number == MAX_ROUNDS - 1, show,
-                                         base.for_model() if base else None, run.steps, [me, *arms])
+                                         base.for_model() if base else None, run.flow or run.steps,
+                                         [me, *arms], target, experience.advice())
             finally:
                 providers.listener.reset(following)
                 node.tokens = sum(spent)
@@ -384,6 +482,23 @@ class Director:
         if plan.answer:
             self._say("answer", plan.answer, "smart", step)
 
+    def _again(self, plan: Plan, candidates, files, people, hw) -> str | None:
+        """Use a plan once more. None when it worked, "" when it does not fit any longer, otherwise what failed."""
+        run = self.run_
+        try:
+            chosen = planner.check(plan, candidates, {f.step_id: f.kind for f in files}, people)
+        except planner.PlanError:
+            return ""
+        node = Node("learned", "", tr("learned"), state="done", started=time.time(), detail=tr("say_learned"))
+        run.nodes.append(node)
+        run.title = plan.title or run.title
+        self._say("learned", "", "", node.id)
+        self._plan(plan, node.id)
+        if failure := self._steps(plan.steps, chosen, files, people, hw, node.id):
+            return failure
+        run.answer = plan.answer
+        return None
+
     def _given(self, plan: Plan, candidates, files, people, hw) -> None:
         """Run a plan that somebody else made."""
         run = self.run_
@@ -404,10 +519,14 @@ class Director:
             run.nodes.append(self._node(step, chosen.get(step.id), hw, parent))
         self._changed()
         helpers = self._arms = self._helpers() if chosen else []
-        wanted = peers.wishes(steps, chosen, helpers) if helpers else {}
-        where = peers.place(steps, chosen, lambda s: timing.estimate(
-            s.task, s.model_id if s.id in chosen else "", self._units(s, chosen.get(s.id), run), hw.backend)[0],
-            hw.backend, helpers, wanted) if helpers else {}
+        wanted = peers.wishes(steps, chosen, helpers, run.target) if helpers else {}
+        where = {}
+        if helpers:
+            where = peers.place(steps, chosen, self._estimator(chosen, hw), hw.backend, helpers, wanted)
+            self._explain(steps, chosen, wanted, where)
+            if self._ask:
+                wanted = self._confirm(steps, chosen, hw, wanted)
+                where = peers.place(steps, chosen, self._estimator(chosen, hw), hw.backend, helpers, wanted)
         for step_id, peer in where.items():
             run.node(step_id).place = peer.title
         for step in steps if helpers else ():
@@ -500,7 +619,7 @@ class Director:
                 except peers.Lost as e:
                     self._say("lost", str(e), peer.title, step.id)
                     if candidate.mode == "remote":
-                        raise StepFailed(f"{peer.title} was lost, and this computer is too small for the model") from e
+                        raise StepFailed(f"{peer.title}: {e}. This computer is too small for the model") from e
                     peer, node.place, node.progress, node.detail = None, "", -1, ""
                     fetcher = self._fetch_here(step, candidate)
             if candidate:

@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -17,9 +17,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import cluster, paths, peers, runs, theme, timing
+from . import cluster, paths, peers, rent, runs, theme, timing
 from .clustermap import ADD, Machine, Octopus, describe
 from .i18n import tr
+from .rentcard import RentCard
 from .schema import TASKS
 from .widgets import Card, Job, Page, background, button, clear, column, label, plain, row, scroll, table
 
@@ -36,15 +37,18 @@ class ComputersPage(Page):
         # This computer helps others
         self.share = QCheckBox(tr("cluster_share"), checked=window.settings.share_computer)
         self.share.toggled.connect(self._share)
-        self.code, self.address = label(name="code", wrap=False), label(name="muted")
+        self.code, self.address = label(name="code", wrap=False), QWidget()
+        self.address.setLayout(column(spacing=4))
+        copy = button(tr("copy"), "save", "ghost", tr("copy_code"))
+        copy.clicked.connect(lambda: self._copy(self.code.text()))
         self.code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         renew = button(icon="again", name="ghost", tip=tr("cluster_new_code"))
         renew.clicked.connect(lambda: window.node and window.node.renew())
         self.guests = QWidget()
         self.guests.setLayout(column(spacing=4))
         self.sharing = QWidget()
-        self.sharing.setLayout(column(label(tr("cluster_code_hint"), "muted"), row(self.code, renew, 1), self.address,
-                                      self.guests, spacing=8))
+        self.sharing.setLayout(column(label(tr("cluster_code_hint"), "muted"), row(self.code, copy, renew, 1),
+                                      self.address, self.guests, spacing=8))
         # Others help this computer
         look = button(tr("cluster_find"), "search")
         look.clicked.connect(self.find)
@@ -52,7 +56,7 @@ class ComputersPage(Page):
         self.places = QWidget()
         self.places.setLayout(column(spacing=6))
         self.host = QLineEdit(placeholderText=tr("cluster_address"))
-        self.entry = QLineEdit(placeholderText=tr("cluster_code"), maxLength=12)
+        self.entry = QLineEdit(placeholderText=tr("cluster_code"))
         self.entry.setMaximumWidth(170)
         self.entry.returnPressed.connect(self.join)
         self.add = button(tr("cluster_join"), "plus", "primary", color="white")
@@ -97,6 +101,7 @@ class ComputersPage(Page):
         self.who_runs = QWidget()
         self.who_runs.setLayout(column(label(tr("map_models"), "h2"), label(tr("map_models_hint"), "muted"),
                                        self.matrix, spacing=10))
+        self.rent = RentCard(window)
         self.joining = Card(column(
             row(label(tr("cluster_add"), "h2", wrap=False), 1, look), label(tr("cluster_add_hint"), "muted"),
             self.places, row((self.host, 1), self.entry, self.add), 1, margins=margins, spacing=10))
@@ -106,7 +111,7 @@ class ComputersPage(Page):
             self.message, detail,
             row((Card(column(label(tr("cluster_this"), "h2"), self.share, self.sharing, 1, margins=margins,
                              spacing=10)), 1), (self.joining, 1), spacing=14),
-            self.roles, self.who_runs, 1, spacing=14, margins=MARGINS))
+            self.rent, self.roles, self.who_runs, 1, spacing=14, margins=MARGINS))
         self.area = scroll(body)
         self.setLayout(column(self.area))
         self.timer = QTimer(self, interval=LOOK_EVERY)
@@ -142,17 +147,29 @@ class ComputersPage(Page):
     def show_node(self) -> None:
         node = self.window_.node
         self.sharing.setVisible(bool(node))
+        self.rent.setVisible(bool(node))
         clear(self.guests.layout())
         if not node:
             return
         self.code.setText(node.code)
-        self.address.setText(tr("cluster_here", node.me["name"], ", ".join(cluster.addresses()) or "–", node.port))
+        clear(self.address.layout())
+        for address in cluster.addresses():
+            name = f"{address}  ·  {tr('tailscale' if cluster.is_tailscale(address) else 'local_network')}"
+            copy = button(tr("copy"), "save", "ghost", tr("copy_address"))
+            extra = "" if node.port == cluster.PORT else f":{node.port}"
+            copy.clicked.connect(lambda _=False, a=address + extra: self._copy(a))
+            self.address.layout().addLayout(row(label(name, wrap=False), copy, 1))
+        self.address.layout().addWidget(plain(tr("cluster_here", node.me["name"], node.port), "muted"))
         for key, guest in node.guests.items():
             drop = button(icon="trash", name="ghost", tip=tr("cluster_forget"))
             drop.clicked.connect(lambda _=False, k=key: node.forget(k))
             name = label(tr("cluster_guest", guest["name"]))
             name.setTextFormat(Qt.TextFormat.PlainText)
             self.guests.layout().addLayout(row((name, 1), drop))
+
+    def _copy(self, text: str) -> None:
+        QGuiApplication.clipboard().setText(text)
+        self.window_.notify(tr("copied", text))
 
     @staticmethod
     def _open_received() -> None:
@@ -187,12 +204,14 @@ class ComputersPage(Page):
             self.entry.setFocus()
 
     def join(self) -> None:
+        rented = next((t for t in (self.host.text().strip(), self.entry.text().strip())
+                       if t.startswith(rent.PREFIX)), "")
         host, _, port = self.host.text().strip().partition(":")
         code = self.entry.text().strip()
-        if not host or not code or (port and not port.isdecimal()):
+        if not rented and (not host or not code or (port and not port.isdecimal())):
             self.message.setText(tr("cluster_need_both"))
             return
-        if not cluster.is_local(host):
+        if not rented and not cluster.is_local(host):
             self.message.setText(tr("cluster_not_local"))
             return
         self.add.setEnabled(False)
@@ -209,15 +228,16 @@ class ComputersPage(Page):
 
         def failed(error: Exception) -> None:
             self.add.setEnabled(True)
-            if isinstance(error, peers.WrongCode):
-                text = tr("cluster_wrong")
+            if isinstance(error, peers.WrongCode) or str(error) == "key":
+                text = tr("rent_wrong_key" if rented else "cluster_wrong")
             elif isinstance(error, peers.Lost):
                 text = tr("cluster_no_answer")
             else:
                 text = {"version": tr("cluster_version"), "self": tr("cluster_self")}.get(str(error), str(error))
             self.message.setText(text)
 
-        background(self, lambda: peers.connect(host, int(port or cluster.PORT), code), done, failed)
+        background(self, lambda: peers.connect_rented(rented) if rented else
+                   peers.connect(host, int(port or cluster.PORT), code), done, failed)
 
     # --- The map ---
     def refresh(self) -> None:
@@ -269,6 +289,8 @@ class ComputersPage(Page):
         self._detail(chosen)
         self._roles()
         self._matrix()
+        if self.window_.settings.rent and self.rent.isVisible():
+            self.rent.refresh()
 
     def _changed(self, part: str, value) -> bool:
         """Rebuild a part of the page only when there is something new, so that nothing flickers or loses focus."""
@@ -286,7 +308,8 @@ class ComputersPage(Page):
 
     def _detail(self, machine: Machine) -> None:
         peer = self._peer()
-        if self._changed("head", (machine.id, machine.name, machine.facts, machine.state)):
+        account = next((s.get("account") for p, s in self.states if s and p.id == machine.id), None)
+        if self._changed("head", (machine.id, machine.name, machine.facts, machine.state, account)):
             self.who.setText(machine.name)
             self.who.setVisible(not peer)
             self.name.setVisible(bool(peer))
@@ -297,10 +320,10 @@ class ComputersPage(Page):
                 box = state["hardware"]
                 self.about.setText(tr("cluster_facts", box["gpu"] or box["cpu"], box["vram_gb"] or box["ram_gb"],
                                       len(state["models"]), sum(not m["missing_gb"] for m in state["models"]),
-                                      state["free_gb"]))
+                                      state["free_gb"]) + self._account(peer, state))
             else:
                 self.about.setText(f"{machine.facts}  ·  {tr('map_' + machine.state)}")
-            self.send_files.setVisible(bool(peer))
+            self.send_files.setVisible(bool(peer) and not peer.rented)
             self.send_files.setEnabled(bool(state))
             self.drop.setVisible(bool(peer))
         # Times and percentages change all the time: the labels stay, only their text is new.
@@ -352,6 +375,14 @@ class ComputersPage(Page):
                     dot, (column(name, plain("  ·  ".join(f for f in facts if f), "small"), spacing=1), 1), show))
             if not done:
                 self.history.layout().addWidget(label(tr("map_no_history"), "muted"))
+
+    @staticmethod
+    def _account(peer: peers.Peer, state: dict) -> str:
+        """What a rented computer has cost, and what is left."""
+        if not peer.rented or not (account := state.get("account")):
+            return ""
+        unit = str(account["prices"]["currency"])[:4]
+        return "  ·  " + tr("rent_mine", rent.money(account["left"], unit), rent.money(account["spent"], unit))
 
     def _mover(self, step: str):
         knob = button(tr("interrupt"), "again", "ghost")
@@ -438,7 +469,7 @@ class ComputersPage(Page):
         self.matrix.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
 
     def _fetch(self, line: int, place: int) -> None:
-        if place < 2 or "↓" not in self.matrix.item(line, place).text():
+        if place < 2 or "↓" not in self.matrix.item(line, place).text() or self.columns[place - 2].rented:
             return
         (task, model), peer = self.rows[line], self.columns[place - 2]
         question = tr("map_fetch", model, peer.title)
