@@ -81,6 +81,29 @@ Ride the storm tonight
 
 ## Install
 
+### macOS app (Apple Silicon)
+
+Download `Hugging-Face-Studio-<version>-macOS-arm64.dmg` from the
+[latest release](https://github.com/burakerenel/hugging-face-studio/releases/latest), open it and drag the app into
+Applications. The first start opens a Terminal window that installs PyTorch and the other libraries (a few GB, a few
+minutes) into `~/Library/Application Support/Hugging Face Studio/source`; the app opens when it is done. Models and
+results are kept in that folder, so replacing the app with a newer download keeps them.
+
+The app is not signed with an Apple Developer certificate, so macOS stops the first start with a warning that it
+cannot check the app. To open it anyway:
+
+- macOS 15 and later: try to open the app once, then open **System Settings > Privacy & Security**, scroll down and
+  click **Open Anyway** next to the message about Hugging Face Studio.
+- macOS 14 and earlier: Control-click (or right-click) the app in Applications, choose **Open**, then **Open** again.
+- Or in Terminal: `xattr -dr com.apple.quarantine "/Applications/Hugging Face Studio.app"`
+
+The update button works for this installation too. It uses Git: on a Mac without it, macOS offers to install the
+Command Line Tools the first time, and the update can be started again after that.
+
+To build the disk image yourself: `pip install -e . && python scripts/build_dmg.py`
+
+### From source
+
 You need Python 3.11 to 3.14, Git and an internet connection, on macOS or Windows. Linux should work too.
 
 ```bash
@@ -230,7 +253,8 @@ before. Your files and settings stay, and a folder with changes of your own is l
 with Git. The check can be turned off in Settings.
 
 For maintainers: raise `__version__` in `src/hugging_face_studio/__init__.py`, push, and publish a release on GitHub with
-the matching tag, such as `v0.2.0`.
+the matching tag, such as `v0.2.0`. Pushing the tag also runs the **Build macOS DMG** workflow, which attaches the
+disk image to that release. For a release that already exists, run the workflow by hand with its tag.
 
 ## Storage
 
