@@ -90,6 +90,9 @@ def bundle(app: Path, ref: str, version: str, cache: Path) -> None:
         "CFBundlePackageType": "APPL", "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleShortVersionString": version, "CFBundleVersion": version, "LSMinimumSystemVersion": "12.0",
         "LSArchitecturePriority": ["arm64"], "NSHighResolutionCapable": True,
+        # The app runs as this bundle's process (identity.enter needs a framework Python), so it asks for these.
+        "NSMicrophoneUsageDescription": "To record what you say.",
+        "NSLocalNetworkUsageDescription": "To share work with your other computers.",
     }))
     run("codesign", "--force", "--sign", "-", app)
 

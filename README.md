@@ -87,7 +87,8 @@ Download `Hugging-Face-Studio-<version>-macOS-arm64.dmg` from the
 [latest release](https://github.com/burakerenel/hugging-face-studio/releases/latest), open it and drag the app into
 Applications. The first start opens a Terminal window that installs PyTorch and the other libraries (a few GB, a few
 minutes) into `~/Library/Application Support/Hugging Face Studio/source`; the app opens when it is done. Models and
-results are kept in that folder, so replacing the app with a newer download keeps them.
+results are kept in that folder. Later versions come through the update button in the app; a newer download of the
+disk image keeps opening the installation that is already there.
 
 The app is not signed with an Apple Developer certificate, so macOS stops the first start with a warning that it
 cannot check the app. To open it anyway:

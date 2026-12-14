@@ -14,6 +14,7 @@ SOURCE="$PLACE/source"
 PYTHON="$SOURCE/.venv/bin/python"
 DONE="$PLACE/installed.txt"
 LOG="$PLACE/install.log"
+LOCK="$PLACE/installing.pid"
 
 alert() {
   /usr/bin/osascript -e 'on run argv' -e 'display alert "Hugging Face Studio" message (item 1 of argv) as critical' \
@@ -25,15 +26,23 @@ if [ "$(/usr/bin/uname -m)" != "arm64" ]; then
   exit 1
 fi
 
+installing() {
+  [ -f "$LOCK" ] && /bin/kill -0 "$(/bin/cat "$LOCK" 2>/dev/null)" 2>/dev/null
+}
+
 if [ "${1:-}" != "--install" ]; then
   if [ -f "$DONE" ] && [ -x "$PYTHON" ]; then
     cd "$SOURCE" && exec "$PYTHON" -m hugging_face_studio
+  fi
+  if installing; then
+    alert "Hugging Face Studio is being installed in a Terminal window. It opens when that is done."
+    exit 0
   fi
   # Not installed yet: install in a Terminal window, which shows the progress and any error.
   script="$(/usr/bin/mktemp -d)/Install Hugging Face Studio.command"
   {
     echo '#!/bin/bash'
-    printf 'export HUGGING_FACE_STUDIO_INSTALL=%q\n' "$PLACE"
+    [ -n "${HUGGING_FACE_STUDIO_INSTALL:-}" ] && printf 'export HUGGING_FACE_STUDIO_INSTALL=%q\n' "$PLACE"
     [ -n "${HUGGING_FACE_STUDIO_HOME:-}" ] && printf 'export HUGGING_FACE_STUDIO_HOME=%q\n' "$HUGGING_FACE_STUDIO_HOME"
     printf 'exec %q --install\n' "$CONTENTS/MacOS/$(basename "$0")"
   } > "$script"
@@ -64,6 +73,9 @@ echo "  $SOURCE"
 echo "This downloads PyTorch and the libraries for local models, a few GB. It takes a few minutes."
 echo
 /bin/mkdir -p "$PLACE" || fail "cannot create $PLACE"
+installing && fail "another installation is running"
+echo $$ > "$LOCK"
+trap '/bin/rm -f "$LOCK"' EXIT
 take python "$PLACE/python" || fail "cannot copy Python"
 take source "$SOURCE" || fail "cannot copy the app"
 PYTHONUNBUFFERED=1 "$PLACE/python/bin/python3" "$SOURCE/scripts/install.py" 2>&1 | /usr/bin/tee "$LOG"
