@@ -28,6 +28,9 @@ then cut out then make 3D; write then speak then put under a video; detect then 
 - The studio has one standard model per task, listed under it; a second one is there only for a different job, or \
 because the user asked for it by name. Use exactly these model_id values and follow each model's hint. They all fit \
 this machine.
+- A text-to-image model whose hint calls it a drawing style draws everything in that one look. Use it when the request \
+wants that look, write its trigger words into the prompt, and set lora_scale only when the style should show less or \
+more than usual.
 - <flow_steps>, when present, is the tested order of tasks for this request. Use these tasks in this order and fill in \
 the details. Repeat a task when the content needs it, such as several scenes; leave one out or add one only when the \
 request cannot be fulfilled otherwise.

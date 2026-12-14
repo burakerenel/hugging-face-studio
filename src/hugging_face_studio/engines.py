@@ -74,6 +74,7 @@ class Diffusion:
         import diffusers
 
         self.torch, self.device, self.emit = torch, device, emit
+        self.scale = None  # strength of the drawing style last set
         dtype = torch.float32 if device == "cpu" else getattr(torch, job["dtype"])
         if job["pipeline"] == ANIMATEDIFF:
             self.pipe = pipe = self._animatediff(folders, dtype)
@@ -84,14 +85,15 @@ class Diffusion:
             self.pipe = pipe = getattr(diffusers, job["loader"]).from_pretrained(
                 folders[0], dtype=dtype, variant="fp16" if half else None, use_safetensors=True
             )
+            if fast := job["speedup"]:
+                scheduler = getattr(diffusers, fast["scheduler"])
+                pipe.scheduler = scheduler.from_config(pipe.scheduler.config, **fast["schedule"])
+                pipe.load_lora_weights(folders[-1], weight_name=fast["file"], adapter_name="speed")
+                pipe.fuse_lora(adapter_names=["speed"])
+                pipe.unload_lora_weights()  # the fused weights stay
             if job.get("style"):
-                pipe.load_lora_weights(folders[1], weight_name=job["style"])
-                pipe.fuse_lora(lora_scale=0.9)
-                pipe.unload_lora_weights()
-            if job["lcm"]:
-                pipe.scheduler = diffusers.LCMScheduler.from_config(pipe.scheduler.config)
-                pipe.load_lora_weights(folders[-1], weight_name="pytorch_lora_weights.safetensors")
-                pipe.fuse_lora()
+                # Kept apart from the weights, so that every step can ask for its own strength.
+                pipe.load_lora_weights(folders[1], weight_name=job["style"], adapter_name="style")
         if job["mode"] == "sequential" and device == "cuda":
             pipe.enable_sequential_cpu_offload()
         elif job["mode"] == "offload" and device == "cuda":
@@ -141,6 +143,10 @@ class Diffusion:
 
         pipe, settings = self.pipe, dict(job["settings"])
         fps, smooth = settings.pop("fps", None), settings.pop("smooth", False)
+        scale = settings.pop("lora_scale", None)
+        if job.get("style") and scale is not None and scale != self.scale:
+            pipe.set_adapters(["style"], [scale])
+            self.scale = scale
         if job["loader"] == ANIMATEDIFF:
             # The module was trained on 16 frames; slide a window over longer clips.
             if settings["num_frames"] > 16:
@@ -152,7 +158,7 @@ class Diffusion:
         arguments = settings | {
             "prompt": job["prompt"],
             # True classifier-free guidance is off without a negative prompt; a blank one is the documented default.
-            "negative_prompt": job["negative_prompt"] or (" " if "true_cfg_scale" in settings else None),
+            "negative_prompt": job["negative_prompt"] or (" " if settings.get("true_cfg_scale", 0) > 1 else None),
             "generator": self.torch.Generator("cpu").manual_seed(job["seed"]),
             "decode_chunk_size": 4,  # Stable Video Diffusion decodes all frames at once otherwise
         }

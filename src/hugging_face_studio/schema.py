@@ -171,6 +171,11 @@ class Step(BaseModel):
     strength: float | None = Field(description="image-to-image: 0.2 keeps almost everything, 0.8 changes a lot")
     temperature: float | None = Field(description="Speech only: 0.3 calm and steady, 0.8 natural, 1.2 lively")
     expressiveness: float | None = Field(description="Speech only: 0.3 flat, 0.5 normal, 1.0 dramatic")
+    # The only field with a default, so that plans saved by earlier versions and steps from older computers still
+    # load. The schema the smart model sees has none, because not every provider accepts one.
+    lora_scale: float | None = Field(None, description="Drawing styles only: 0.5 a hint of the style, 0.9 normal, "
+                                                       "1.2 strong; null for normal",
+                                     json_schema_extra=lambda schema: schema.pop("default", None))
     computer: str | None = Field(description="A name from <computers> if the user wants this step done there, "
                                              "otherwise null: the app then picks the one that finishes first")
     reason: str = Field(description="One short sentence for the user: what this step contributes")

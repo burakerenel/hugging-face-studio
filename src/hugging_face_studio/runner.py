@@ -166,13 +166,13 @@ class Fetcher:
 
 
 def downloads_for(candidate: Candidate, speed: str) -> list[Download]:
-    extra = [hub.lora(pipelines.SPECS[candidate.pipeline].lcm)] if pipelines.uses_lcm(candidate, speed) else []
-    return [*candidate.downloads, *extra]
+    fast = pipelines.speedup(candidate, speed)
+    return [*candidate.downloads, *([hub.lora(fast.repo, fast.file(speed))] if fast else [])]
 
 
 def style_of(candidate: Candidate) -> str:
-    """The file with a drawing style on top of a Stable Diffusion model, if any."""
-    if candidate.task != "text-to-image" or len(candidate.downloads) != 2:
+    """The file with a drawing style on top of a model that draws, if any."""
+    if not pipelines.is_style(candidate):
         return ""
     return next(iter(candidate.downloads[1].files))
 
@@ -195,14 +195,16 @@ def run_step(
     }
     if candidate:
         spec = pipelines.SPECS[candidate.pipeline]
-        lcm = pipelines.uses_lcm(candidate, speed)
+        fast = pipelines.speedup(candidate, speed)
+        speedup = {"file": fast.file(speed), "scheduler": fast.scheduler, "schedule": dict(fast.schedule)} \
+            if fast else {}
         downloads = downloads_for(candidate, speed)
         loader = spec.tasks[step.task]
         job |= {
             "pipeline": candidate.pipeline, "loader": loader, "dtype": spec.dtype, "mode": candidate.mode,
-            "lcm": lcm, "style": style_of(candidate), "downloads": [asdict(d) for d in downloads],
+            "speedup": speedup, "style": style_of(candidate), "downloads": [asdict(d) for d in downloads],
             "settings": pipelines.call_settings(step, candidate, speed),
-            "key": f"{loader}|{candidate.model_id}|{candidate.mode}|{lcm}",
+            "key": f"{loader}|{candidate.model_id}|{candidate.mode}|{speedup.get('file', '')}",
         }
     file = folder / f"{step.id}.job.json"
     file.write_text(json.dumps(job, indent=1, ensure_ascii=False), encoding="utf-8")

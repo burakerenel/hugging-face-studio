@@ -669,6 +669,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "hub_unusable": ("This model cannot be used: {}", "Bu model kullanılamıyor: {}"),
     "style_sd": ("Drawing styles (fast)", "Çizim stilleri (hızlı)"),
     "style_xl": ("Drawing styles (detailed)", "Çizim stilleri (detaylı)"),
+    "style_zimage": ("Drawing styles (Z-Image)", "Çizim stilleri (Z-Image)"),
+    "style_qwen": ("Drawing styles (Qwen-Image)", "Çizim stilleri (Qwen-Image)"),
     "try_request": ("{0}: use the model {1}. Choose a small, fun example that shows best what it can do, find or write "
                     "the picture, sound or text it needs yourself, and explain the result.",
                     "{0}: {1} modelini kullan. Ne yapabildiğini en iyi gösteren küçük, eğlenceli bir örnek seç; "

@@ -17,7 +17,7 @@ import httpx
 
 from . import brands, paths, store
 from .hardware import Hardware
-from .pipelines import ANIMATEDIFF, SPECS, fit
+from .pipelines import ANIMATEDIFF, SPECS, fit, is_style
 from .schema import MODEL_TASKS, Candidate, Download
 
 HUB = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
@@ -309,11 +309,13 @@ def standards(candidates: list[Candidate], chosen: dict[str, str]) -> list[Candi
 
 
 def offered(candidates: list[Candidate], standard: list[Candidate], request: str) -> list[Candidate]:
-    """The standard models, plus any other that the request mentions by name."""
+    """The standard models and the drawing styles the user added, plus any other that the request mentions by name."""
     text = request.lower()
-    named = [c for c in candidates if c.mode and c not in standard
+    rest = [c for c in candidates if c.mode and c not in standard]
+    styles = [c for c in rest if is_style(c)]
+    named = [c for c in rest if c not in styles
              and (c.model_id.lower() in text or c.model_id.split("/")[-1].lower() in text)]
-    return [*standard, *named]
+    return [*standard, *styles, *named]
 
 
 @lru_cache(maxsize=64)
@@ -344,10 +346,10 @@ def pick(item: Pick, hw: Hardware) -> Candidate | None:
     )
 
 
-@lru_cache(maxsize=4)
-def lora(repo: str) -> Download:
-    """The step-saving LoRA used by the fast settings."""
-    info, name = _info(repo), "pytorch_lora_weights.safetensors"
+@lru_cache(maxsize=8)
+def lora(repo: str, name: str) -> Download:
+    """A step-saving LoRA used by the fast and balanced settings."""
+    info = _info(repo)
     return Download(repo, info["sha"], {name: _tree(repo, info["sha"])[name]})
 
 

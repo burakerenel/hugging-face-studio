@@ -18,12 +18,20 @@ from .schema import Candidate, Download
 
 FIELDS = ["safetensors", "downloads", "gated", "tags", "sha", "config", "pipeline_tag", "likes", "cardData", "siblings"]
 SORTS = ("trendingScore", "likes", "downloads", "createdAt")
-SD, XL = "style-sd", "style-xl"
-BASES = {  # style -> (base model named by the style, pipeline, model that draws, its weights in GB)
-    SD: ("runwayml/stable-diffusion-v1-5", "StableDiffusionPipeline", "Lykon/dreamshaper-7", 2.8),
+SD, XL, ZIMAGE, QWEN = "style-sd", "style-xl", "style-zimage", "style-qwen"
+# style -> (base model named by the style, pipeline, model that draws, its weights in GB: main network and the rest)
+BASES = {
+    SD: ("runwayml/stable-diffusion-v1-5", "StableDiffusionPipeline", "Lykon/dreamshaper-7",
+         {"unet": 1.7, "rest": 1.1}),
     XL: ("stabilityai/stable-diffusion-xl-base-1.0", "StableDiffusionXLPipeline",
-         "stabilityai/stable-diffusion-xl-base-1.0", 7.1),
+         "stabilityai/stable-diffusion-xl-base-1.0", {"unet": 5.1, "rest": 2.0}),
+    ZIMAGE: ("Tongyi-MAI/Z-Image-Turbo", "ZImagePipeline", "Tongyi-MAI/Z-Image-Turbo",
+             {"transformer": 12.3, "rest": 8.2}),
+    QWEN: ("Qwen/Qwen-Image", "QwenImagePipeline", "Qwen/Qwen-Image", {"transformer": 40.9, "rest": 16.9}),
 }
+# Styles for Z-Image Turbo say so in their name; that alone does not make them step-saving helpers.
+BASE_NAMES = {style: re.compile("[-_ ]?".join(map(re.escape, re.split(r"[-_ ]", base[0].split("/")[-1]))), re.I)
+              for style, base in BASES.items()}
 
 
 @dataclass(frozen=True)
@@ -78,7 +86,7 @@ RULES: dict[str, tuple[Rule, ...]] = {
 }
 DRAWN = {"text-to-image": "text-to-image", "image-to-image": "image-to-image", "text-to-video": "text-to-video",
          "image-to-video": "image-to-video"}
-TAGS = (*DRAWN, SD, XL, "unconditional-image-generation", *(t for t in RULES if t not in DRAWN))
+TAGS = (*DRAWN, *BASES, "unconditional-image-generation", *(t for t in RULES if t not in DRAWN))
 # Weights next to the main network (text encoders, decoder) in GB, for the estimate only.
 EXTRA = {
     "StableDiffusionPipeline": 0.5, "StableDiffusionXLPipeline": 2.0, "StableDiffusionInstructPix2PixPipeline": 0.5,
@@ -158,14 +166,14 @@ def judge(model: dict, hw: Hardware, style: str = "") -> Found | None:
         return Found(**facts, why=why)
 
     if style:
-        name = f"{model['id']} {card.get('instance_prompt') or ''}"
+        name = BASE_NAMES[style].sub("", f"{model['id']} {card.get('instance_prompt') or ''}")
         root = [f for f in files if "/" not in f]
         if len(root) != 1 or NOT_STYLE.search(name) or not STYLE.search(name):
             return None  # several files, a helper network, or the likeness of somebody
-        _, pipeline, _, size = BASES[style]
+        _, pipeline, _, base_gb = BASES[style]
         facts |= {"task": "text-to-image", "pipeline": pipeline, "files": tuple(root),
                   "trigger": _plain(card.get("instance_prompt") or "", 80)}
-        parts = {"base": size, "style": 0.2}
+        parts = base_gb | {"style": 0.2}  # by component, so that offloading is judged as for the base
     else:
         if model.get("gated"):
             return no("gated")
@@ -348,8 +356,8 @@ def lucky(hw: Hardware, seen: set[str] = frozenset(), say: Callable[[int], None]
 
 def tag_of(candidate: Candidate) -> str:
     """The Hugging Face name of what a model does."""
-    if len(candidate.downloads) == 2 and candidate.task == "text-to-image":
-        return XL if candidate.pipeline == BASES[XL][1] else SD
+    if pipelines.is_style(candidate):
+        return next((tag for tag, base in BASES.items() if base[1] == candidate.pipeline), SD)
     other = {"speech-recognition": "automatic-speech-recognition", "text-to-music": "text-to-audio",
              "image-upscale": "image-to-image"}
     return other.get(candidate.task, candidate.task)
