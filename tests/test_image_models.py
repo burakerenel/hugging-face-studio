@@ -20,19 +20,29 @@ RTX_4080 = replace(RTX_4090, gpu="RTX 4080", vram_gb=16.0)
 RTX_3060 = Hardware("Windows", "x86", 34.0, "cuda", "RTX 3060", 12.9, 700)
 
 
-def drawers(hw: Hardware, installed: tuple[str, ...] = ()) -> list[Candidate]:
+# The published GGUF transformers, in bytes, best first.
+Z_IMAGE_GGUF = Download("unsloth/Z-Image-Turbo-GGUF", "rev", {"z-image-turbo-Q8_0.gguf": 7_220_000_000})
+QWEN_IMAGE_GGUF = Download("unsloth/Qwen-Image-GGUF", "rev", {"qwen-image-Q8_0.gguf": 22_350_000_000,
+                                                              "qwen-image-Q4_K_M.gguf": 12_840_000_000})
+
+
+def drawers(hw: Hardware, installed: tuple[str, ...] = (), quantized: bool = True) -> list[Candidate]:
     found = []
-    for name, pipeline, components in (("Tongyi-MAI/Z-Image-Turbo", "ZImagePipeline", Z_IMAGE),
-                                       ("Qwen/Qwen-Image", "QwenImagePipeline", QWEN_IMAGE),
-                                       ("Lykon/dreamshaper-7", "StableDiffusionPipeline", DREAMSHAPER)):
-        mode, peak = pipelines.fit(components, "text-to-image", hw, pipeline)
-        found.append(Candidate(name, "text-to-image", pipeline, 1.0, "apache-2.0", 1, components,
-                               [Download(name, "rev", {})], mode, peak, installed=name in installed))
+    for name, pipeline, components, gguf in (
+        ("Tongyi-MAI/Z-Image-Turbo", "ZImagePipeline", Z_IMAGE, Z_IMAGE_GGUF),
+        ("Qwen/Qwen-Image", "QwenImagePipeline", QWEN_IMAGE, QWEN_IMAGE_GGUF),
+        ("Lykon/dreamshaper-7", "StableDiffusionPipeline", DREAMSHAPER, None),
+    ):
+        candidate = Candidate(name, "text-to-image", pipeline, 1.0, "apache-2.0", 1, components,
+                              [Download(name, "rev", {})], installed=name in installed,
+                              gguf=gguf if quantized else None)
+        candidate.mode, candidate.peak_gb, candidate.quant = pipelines.plan(candidate, hw)
+        found.append(candidate)
     return found
 
 
-def standard(hw: Hardware, installed: tuple[str, ...] = (), chosen: dict | None = None) -> str:
-    return hub.standards(drawers(hw, installed), chosen or {})[0].model_id
+def standard(hw: Hardware, installed: tuple[str, ...] = (), chosen: dict | None = None, quantized: bool = True) -> str:
+    return hub.standards(drawers(hw, installed, quantized), chosen or {})[0].model_id
 
 
 def test_the_strong_model_is_the_standard_where_it_runs_well():
@@ -44,11 +54,12 @@ def test_the_strong_model_is_the_standard_where_it_runs_well():
 
 
 def test_small_machines_keep_dreamshaper():
-    assert standard(MAC_16) == "Lykon/dreamshaper-7"  # does not fit at all
-    # The weights alone would fit, but decoding a 1024x1024 picture needs about 7.5 GB more (measured).
-    assert standard(MAC_32) == "Lykon/dreamshaper-7"
+    assert standard(MAC_16) == "Lykon/dreamshaper-7"  # does not fit at all, not even quantized
+    # Without a quantized transformer: the weights alone would fit, but decoding a 1024x1024 picture needs about
+    # 7.5 GB more (measured), and on a 12 GB card it would need layer-by-layer offloading, far too slow.
+    assert standard(MAC_32, quantized=False) == "Lykon/dreamshaper-7"
+    assert standard(RTX_3060, quantized=False) == "Lykon/dreamshaper-7"
     assert standard(MAC_48) == "Tongyi-MAI/Z-Image-Turbo"
-    assert standard(RTX_3060) == "Lykon/dreamshaper-7"  # would need layer-by-layer offloading: far too slow
 
 
 def test_an_upgrade_wins_over_an_installed_small_model_but_not_over_the_users_choice():
@@ -58,7 +69,8 @@ def test_an_upgrade_wins_over_an_installed_small_model_but_not_over_the_users_ch
 
 
 def test_qwen_image_needs_a_big_machine_and_an_installed_upgrade_is_kept():
-    assert {c.model_id for c in drawers(MAC_64) if c.mode} == {"Tongyi-MAI/Z-Image-Turbo", "Lykon/dreamshaper-7"}
+    fitting = {c.model_id for c in drawers(MAC_64, quantized=False) if c.mode}
+    assert fitting == {"Tongyi-MAI/Z-Image-Turbo", "Lykon/dreamshaper-7"}
     assert standard(MAC_128) == "Tongyi-MAI/Z-Image-Turbo"
     assert standard(MAC_128, installed=("Qwen/Qwen-Image",)) == "Qwen/Qwen-Image"
 

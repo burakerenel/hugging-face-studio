@@ -427,7 +427,7 @@ def obstacle(candidate: Candidate, state: dict) -> dict | None:
         box = Hardware(**{k: v for k, v in state["hardware"].items() if k != "budget_gb"})
     except TypeError:
         return {"why": "unknown"}
-    mode, needs = pipelines.fit(candidate.components, candidate.task, box, candidate.pipeline)
+    mode, needs, _ = pipelines.plan(candidate, box)
     return {"why": "unknown"} if mode else {"why": "memory", "needs": needs, "has": box.budget_gb}
 
 

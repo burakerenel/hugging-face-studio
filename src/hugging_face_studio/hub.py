@@ -17,7 +17,7 @@ import httpx
 
 from . import brands, paths, store
 from .hardware import Hardware
-from .pipelines import ANIMATEDIFF, SPECS, fit, is_style
+from .pipelines import ANIMATEDIFF, ROOMY, SPECS, is_style, plan
 from .schema import MODEL_TASKS, Candidate, Download
 
 HUB = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
@@ -187,8 +187,8 @@ def _candidate(model: dict, task: str, hw: Hardware) -> Candidate | None:
 
 
 def _finish(candidate: Candidate, hw: Hardware) -> Candidate:
-    candidate.mode, candidate.peak_gb = fit(candidate.components, candidate.task, hw, candidate.pipeline)
-    candidate.installed = all(store.is_complete(d) for d in candidate.downloads)
+    candidate.mode, candidate.peak_gb, candidate.quant = plan(candidate, hw)
+    candidate.installed = all(store.is_complete(d) for d in candidate.files)
     return candidate
 
 
@@ -206,6 +206,7 @@ class Pick:
     # Much better but large: the standard wherever it fits without layer-by-layer offloading, even over an installed
     # alternative. Not offered without a GPU, where it would take many minutes per picture.
     upgrade: bool = False
+    gguf: tuple[str, tuple[str, ...]] = ()  # repository and files of its transformer in GGUF, best first
 
 
 ONNX_SPEECH = (
@@ -214,11 +215,15 @@ ONNX_SPEECH = (
 )
 QWEN = (r"[^/]+\.(json|txt|jinja)", r"model\.safetensors-\d+-of-\d+\.safetensors")
 SHAP_E = (r".*config\.json", r"tokenizer/.*", r"(prior|renderer|text_encoder|image_encoder)/.*fp16\.safetensors")
+# Quantized transformers for smaller machines. Q8_0 is close to the 16-bit weights, Q4_K_M under a third of their
+# size. Z-Image Turbo gets no Q4: its text encoder and the decoding need more memory than its transformer.
+ZIMAGE_GGUF = ("unsloth/Z-Image-Turbo-GGUF", ("z-image-turbo-Q8_0.gguf",))
+QWEN_GGUF = ("unsloth/Qwen-Image-GGUF", ("qwen-image-Q8_0.gguf", "qwen-image-Q4_K_M.gguf"))
 PICKS = (
     Pick("text-to-image", "Tongyi-MAI/Z-Image-Turbo", "", 6.15, "Photorealistic and detailed, follows long prompts, "
-         "writes short English and Chinese text in the picture", upgrade=True),
+         "writes short English and Chinese text in the picture", upgrade=True, gguf=ZIMAGE_GGUF),
     Pick("text-to-image", "Qwen/Qwen-Image", "", 20.4, "Best at text in pictures, posters and complex scenes; slow",
-         upgrade=True),
+         upgrade=True, gguf=QWEN_GGUF),
     Pick("text-to-image", "Lykon/dreamshaper-7", "", 0.86, "Fast, versatile, good at art and portraits"),
     Pick("image-to-image", "Lykon/dreamshaper-7", "", 0.86, "Redraws a picture in another style"),
     Pick("image-to-image", "timbrooks/instruct-pix2pix", "", 0.86, "Follows an edit command"),
@@ -301,7 +306,7 @@ def standards(candidates: list[Candidate], chosen: dict[str, str]) -> list[Candi
     for name, models in jobs.items():
         wanted = next((c for c in models if c.model_id == chosen.get(name)), None)
         picked = sorted((c for c in models if (c.model_id, c.task) in rank), key=lambda c: rank[c.model_id, c.task])
-        better = [c for c in picked if (c.model_id, c.task) in upgrades and c.mode in ("full", "offload")]
+        better = [c for c in picked if (c.model_id, c.task) in upgrades and c.mode in ROOMY]
         plain = [c for c in picked if (c.model_id, c.task) not in upgrades]
         result.append(wanted or next((c for c in better if c.installed), None) or next(iter(better), None)
                       or next((c for c in plain if c.installed), None) or (plain or picked or models)[0])
@@ -341,9 +346,22 @@ def pick(item: Pick, hw: Hardware) -> Candidate | None:
         return None
     return _finish(
         Candidate(item.repo, item.task, pipeline, item.params_b, item.license or _license(info["tags"]),
-                  info.get("downloads", 0), components, [download], note=item.note),
+                  info.get("downloads", 0), components, [download], note=item.note, gguf=_gguf(item)),
         hw,
     )
+
+
+def _gguf(item: Pick) -> Download | None:
+    """The quantized transformers of a pick; None when there are none or the Hub does not list them."""
+    if not item.gguf:
+        return None
+    repo, names = item.gguf
+    try:
+        revision = _info(repo)["sha"]
+        files = _tree(repo, revision)
+        return Download(repo, revision, {name: files[name] for name in names})
+    except (HubError, KeyError):
+        return None
 
 
 @lru_cache(maxsize=8)
@@ -386,7 +404,7 @@ def discover(hw: Hardware, min_b: float, max_b: float, per_task: int = 6, refres
 
 
 def _catalog(hw: Hardware, min_b: float, max_b: float, per_task: int, refresh: bool) -> list[Candidate]:
-    key = f"7|{hw.backend}|{hw.budget_gb}|{min_b}|{max_b}|{per_task}"
+    key = f"8|{hw.backend}|{hw.budget_gb}|{min_b}|{max_b}|{per_task}"
     if not refresh and (cached := _read_cache(key, hw)):
         return cached
     try:
@@ -418,7 +436,9 @@ def add(candidate: Candidate, hw: Hardware) -> None:
 
 
 def _restore(item: dict) -> Candidate:
-    return Candidate(**item | {"downloads": [Download(**d) for d in item["downloads"]]})
+    gguf = item.get("gguf")
+    return Candidate(**item | {"downloads": [Download(**d) for d in item["downloads"]],
+                               "gguf": Download(**gguf) if gguf else None})
 
 
 def _cache_file():

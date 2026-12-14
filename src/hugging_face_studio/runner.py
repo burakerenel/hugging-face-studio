@@ -34,6 +34,7 @@ def environment() -> dict[str, str]:
         ),
         "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "PYTORCH_ENABLE_MPS_FALLBACK": "1",
         "HF_HUB_DISABLE_PROGRESS_BARS": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "TQDM_DISABLE": "1",
+        "DIFFUSERS_GGUF_CUDA_KERNELS": "false",  # they would be code downloaded from the Hub
     }
     # The local process has no use for the smart model's credentials.
     private = ("ANTHROPIC_", "OPENAI_", "GEMINI_", "GOOGLE_API_KEY", "OPENROUTER_")
@@ -167,7 +168,7 @@ class Fetcher:
 
 def downloads_for(candidate: Candidate, speed: str) -> list[Download]:
     fast = pipelines.speedup(candidate, speed)
-    return [*candidate.downloads, *([hub.lora(fast.repo, fast.file(speed))] if fast else [])]
+    return [*candidate.files, *([hub.lora(fast.repo, fast.file(speed))] if fast else [])]
 
 
 def style_of(candidate: Candidate) -> str:
@@ -202,9 +203,9 @@ def run_step(
         loader = spec.tasks[step.task]
         job |= {
             "pipeline": candidate.pipeline, "loader": loader, "dtype": spec.dtype, "mode": candidate.mode,
-            "speedup": speedup, "style": style_of(candidate), "downloads": [asdict(d) for d in downloads],
-            "settings": pipelines.call_settings(step, candidate, speed),
-            "key": f"{loader}|{candidate.model_id}|{candidate.mode}|{speedup.get('file', '')}",
+            "speedup": speedup, "style": style_of(candidate), "quant": candidate.quant,
+            "downloads": [asdict(d) for d in downloads], "settings": pipelines.call_settings(step, candidate, speed),
+            "key": f"{loader}|{candidate.model_id}|{candidate.quant}|{candidate.mode}|{speedup.get('file', '')}",
         }
     file = folder / f"{step.id}.job.json"
     file.write_text(json.dumps(job, indent=1, ensure_ascii=False), encoding="utf-8")

@@ -11,7 +11,8 @@ from pathlib import Path
 from . import media, tools
 from .engines_more import ENGINES as MORE
 from .engines_open import ENGINES as OPEN
-from .pipelines import ANIMATEDIFF, V2V
+from .pipelines import ANIMATEDIFF, STYLE_SCALE, V2V
+from .schema import QUANTIZED
 
 
 def pick_device(torch) -> str:
@@ -74,7 +75,7 @@ class Diffusion:
         import diffusers
 
         self.torch, self.device, self.emit = torch, device, emit
-        self.scale = None  # strength of the drawing style last set
+        self.adapters: dict[str, float] = {}  # LoRAs kept beside the weights, with their strength
         dtype = torch.float32 if device == "cpu" else getattr(torch, job["dtype"])
         if job["pipeline"] == ANIMATEDIFF:
             self.pipe = pipe = self._animatediff(folders, dtype)
@@ -82,18 +83,25 @@ class Diffusion:
                 self.pipe = pipe = diffusers.AnimateDiffVideoToVideoPipeline.from_pipe(pipe)
         else:
             half = any(".fp16" in name for name in job["downloads"][0]["files"])
+            parts = {QUANTIZED: self._gguf(diffusers, folders, job["quant"], dtype)} if job.get("quant") else {}
             self.pipe = pipe = getattr(diffusers, job["loader"]).from_pretrained(
-                folders[0], dtype=dtype, variant="fp16" if half else None, use_safetensors=True
+                folders[0], dtype=dtype, variant="fp16" if half else None, use_safetensors=True, **parts
             )
             if fast := job["speedup"]:
                 scheduler = getattr(diffusers, fast["scheduler"])
                 pipe.scheduler = scheduler.from_config(pipe.scheduler.config, **fast["schedule"])
                 pipe.load_lora_weights(folders[-1], weight_name=fast["file"], adapter_name="speed")
-                pipe.fuse_lora(adapter_names=["speed"])
-                pipe.unload_lora_weights()  # the fused weights stay
+                if job.get("quant"):
+                    self.adapters["speed"] = 1.0  # quantized weights cannot take it in
+                else:
+                    pipe.fuse_lora(adapter_names=["speed"])
+                    pipe.unload_lora_weights()  # the fused weights stay
             if job.get("style"):
                 # Kept apart from the weights, so that every step can ask for its own strength.
                 pipe.load_lora_weights(folders[1], weight_name=job["style"], adapter_name="style")
+                self.adapters["style"] = STYLE_SCALE
+            if self.adapters:
+                pipe.set_adapters(list(self.adapters), list(self.adapters.values()))
         if job["mode"] == "sequential" and device == "cuda":
             pipe.enable_sequential_cpu_offload()
         elif job["mode"] == "offload" and device == "cuda":
@@ -103,6 +111,16 @@ class Diffusion:
         for saver in ("enable_slicing", "enable_tiling"):
             if hasattr(getattr(pipe, "vae", None), saver):
                 getattr(pipe.vae, saver)()
+
+    @staticmethod
+    def _gguf(diffusers, folders, name: str, dtype):
+        """The transformer from a GGUF file. It stays quantized in memory; each layer is expanded as it runs."""
+        index = json.loads((folders[0] / "model_index.json").read_text(encoding="utf-8"))
+        path = next(folder / name for folder in folders if (folder / name).is_file())
+        return getattr(diffusers, index[QUANTIZED][1]).from_single_file(
+            str(path), config=str(folders[0]), subfolder=QUANTIZED, dtype=dtype, local_files_only=True,
+            quantization_config=diffusers.GGUFQuantizationConfig(compute_dtype=dtype),
+        )
 
     @staticmethod
     def _animatediff(folders, dtype):
@@ -144,9 +162,9 @@ class Diffusion:
         pipe, settings = self.pipe, dict(job["settings"])
         fps, smooth = settings.pop("fps", None), settings.pop("smooth", False)
         scale = settings.pop("lora_scale", None)
-        if job.get("style") and scale is not None and scale != self.scale:
-            pipe.set_adapters(["style"], [scale])
-            self.scale = scale
+        if job.get("style") and scale is not None and scale != self.adapters["style"]:
+            self.adapters["style"] = scale
+            pipe.set_adapters(list(self.adapters), list(self.adapters.values()))
         if job["loader"] == ANIMATEDIFF:
             # The module was trained on 16 frames; slide a window over longer clips.
             if settings["num_frames"] > 16:
