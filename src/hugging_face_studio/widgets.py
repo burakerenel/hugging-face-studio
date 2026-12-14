@@ -20,6 +20,7 @@ from PySide6.QtGui import (
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -157,7 +158,15 @@ def scroll(widget: QWidget) -> QScrollArea:
     return area
 
 
+def let_go(parent: QWidget | None) -> None:
+    """Take the focus from what is about to be removed. Qt would hand it on, and the page would scroll after it."""
+    focused = QApplication.focusWidget()
+    if parent and focused and parent.isAncestorOf(focused):
+        focused.clearFocus()
+
+
 def clear(layout: QLayout) -> None:
+    let_go(layout.parentWidget())
     while item := layout.takeAt(0):
         if widget := item.widget():
             widget.hide()
@@ -200,6 +209,7 @@ class Grid(QWidget):
         self.items: list[QWidget] = []
 
     def set_items(self, items: list[QWidget]) -> None:
+        let_go(self)
         for old in self.items:
             old.hide()
             old.deleteLater()
