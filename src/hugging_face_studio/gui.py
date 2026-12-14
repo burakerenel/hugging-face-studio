@@ -58,6 +58,7 @@ from . import (
     favorites,
     hardware,
     hub,
+    identity,
     knowledge,
     media,
     notify,
@@ -1340,7 +1341,7 @@ class Window(QMainWindow):
         self.plans: dict[str, Plan] = {}  # finished plans from elsewhere, for runs that still wait
         self.bridge: Bridge | None = None  # open while Claude may use the app
         self.open_bridge(settings.mcp)
-        self.setWindowTitle("Hugging Face Studio")
+        self.setWindowTitle(f"Hugging Face Studio {__version__}")
         self.setMinimumSize(1020, 700)
         room = QGuiApplication.primaryScreen().availableGeometry()
         size = QSize(min(1440, round(room.width() * 0.92)), min(940, round(room.height() * 0.92)))
@@ -1374,7 +1375,8 @@ class Window(QMainWindow):
         menu = column(spacing=2, margins=(12, 16, 12, 12))
         mark = label(wrap=False)
         mark.setPixmap(theme.pixmap("create", theme.GLOW, 24))
-        menu.addLayout(row(mark, (label("HF Studio", "h2"), 1), margins=(8, 0, 0, 12)))
+        version = label(__version__, "muted", wrap=False)
+        menu.addLayout(row(mark, label("HF Studio", "h2", wrap=False), (version, 1), margins=(8, 0, 0, 12)))
         self.nav, group = {}, QButtonGroup(self)
         for number, names in enumerate(SECTIONS):
             if number == len(SECTIONS) - 1:
@@ -1899,8 +1901,11 @@ class Window(QMainWindow):
 
 
 def main() -> None:
-    app = QApplication(sys.argv)
-    app.setApplicationName("Hugging Face Studio")
+    identity.enter()
+    app = QApplication([identity.NAME, *sys.argv[1:]])
+    app.setApplicationName(identity.NAME)
+    app.setApplicationVersion(__version__)
+    app.setWindowIcon(QIcon(QPixmap.fromImage(theme.app_icon(512))))
     QPixmapCache.setCacheLimit(120_000)
     settings = Settings.load()
     theme.apply(app, settings.theme)

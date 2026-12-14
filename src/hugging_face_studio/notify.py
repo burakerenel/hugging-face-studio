@@ -6,6 +6,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -111,14 +112,7 @@ def build(icon) -> Path:
 
     run("osacompile", "-o", str(app), "-", input=APPLET.encode())
     resources = app / "Contents" / "Resources"
-    icons = place / "icon.iconset"
-    icons.mkdir(exist_ok=True)
-    for size in (16, 32, 128, 256, 512):
-        for scale in (1, 2):
-            name = f"icon_{size}x{size}{'@2x' if scale == 2 else ''}.png"
-            icon.scaled(size * scale, size * scale, mode=_smooth()).save(str(icons / name))
-    run("iconutil", "-c", "icns", "-o", str(resources / "applet.icns"), str(icons))
-    shutil.rmtree(icons)
+    write_icon(icon, resources / "applet.icns")
     (resources / "Assets.car").unlink(missing_ok=True)  # its icon would win over ours
     info = app / "Contents" / "Info.plist"
     data = plistlib.loads(info.read_bytes())
@@ -131,10 +125,18 @@ def build(icon) -> Path:
     return app
 
 
-def _smooth():
+def write_icon(icon, target: Path) -> None:
+    """A QImage as an icon file for macOS."""
     from PySide6.QtCore import Qt
 
-    return Qt.TransformationMode.SmoothTransformation
+    with tempfile.TemporaryDirectory(suffix=".iconset") as icons:
+        for size in (16, 32, 128, 256, 512):
+            for scale in (1, 2):
+                name = f"icon_{size}x{size}{'@2x' if scale == 2 else ''}.png"
+                edge = size * scale
+                icon.scaled(edge, edge, mode=Qt.TransformationMode.SmoothTransformation).save(f"{icons}/{name}")
+        subprocess.run(["iconutil", "-c", "icns", "-o", str(target), icons], check=True, capture_output=True,
+                       timeout=60)
 
 
 def _watch(callback: Callable[[], None]) -> None:

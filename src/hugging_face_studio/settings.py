@@ -2,12 +2,14 @@
 
 import json
 import os
+import subprocess
+import sys
 from dataclasses import asdict, dataclass, field, fields
 
 import keyring
 from keyring.errors import KeyringError
 
-from . import auth, paths
+from . import auth, identity, paths
 from .providers import PROVIDERS, add_service
 
 SERVICE = "hugging-face-studio"
@@ -93,10 +95,41 @@ class Settings:
         paths.settings_file().write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
 
 
+# What the Python that saved the keys does for the app in its own bundle (see identity.py): to the macOS Keychain the
+# two are different programs, and it would ask for the password of the user.
+KEYCHAIN = """
+import sys, keyring
+action, service, name = sys.argv[1:]
+if action == "get":
+    sys.stdout.write(keyring.get_password(service, name) or "")
+elif action == "set":
+    keyring.set_password(service, name, sys.stdin.read())
+elif keyring.get_password(service, name):
+    keyring.delete_password(service, name)
+"""
+_known: dict[str, str] = {}
+
+
+def _keychain(action: str, provider: str, key: str = "") -> str:
+    try:
+        return subprocess.run([sys.executable, "-I", "-c", KEYCHAIN, action, SERVICE, provider], input=key, text=True,
+                              capture_output=True, check=True, timeout=120).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        raise KeyringError("The Keychain did not answer") from e
+
+
+def _saved(provider: str) -> str | None:
+    if not identity.inside:
+        return keyring.get_password(SERVICE, provider)
+    if provider not in _known:
+        _known[provider] = _keychain("get", provider)
+    return _known[provider]
+
+
 def get_key(provider: str) -> str | None:
     """Saved key, else the provider's environment variable."""
     try:
-        if key := keyring.get_password(SERVICE, provider):
+        if key := _saved(provider):
             return key
     except KeyringError:
         pass
@@ -105,7 +138,10 @@ def get_key(provider: str) -> str | None:
 
 
 def set_key(provider: str, key: str) -> None:
-    if key:
+    if identity.inside:
+        _keychain("set" if key else "delete", provider, key)
+        _known[provider] = key
+    elif key:
         keyring.set_password(SERVICE, provider, key)
     else:
         try:

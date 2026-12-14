@@ -272,7 +272,7 @@ with real accounts. The interface is in English and Turkish.
 | `tools.py`, `labs.py` | Built-in tools: video, sound, tables, graphs, learning |
 | `planner.py`, `providers.py`, `compatible.py`, `usage.py` | Prompts and plan checks; provider clients; token log |
 | `experience.py`, `favorites.py`, `flowpicker.py` | Learned plans and lessons; favorites and how they are picked |
-| `preview.py`, `export.py`, `update.py` | Plan before the start; formats; updates from GitHub |
+| `preview.py`, `export.py`, `update.py`, `identity.py` | Plan before the start; formats; updates from GitHub; name and icon of the app |
 | `runs.py`, `runner.py`, `worker.py` | Runs, steps and the processes they run in |
 | `cluster.py`, `peers.py`, `computers.py`, `clustermap.py` | Helper computers: server, client, page and map |
 | `rent.py`, `rentcard.py` | Renting out: keys, prices, credit and ledger |
