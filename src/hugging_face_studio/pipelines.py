@@ -208,7 +208,7 @@ def plan(candidate: Candidate, hw: Hardware, installed: bool = False) -> tuple[s
     they are installed already; otherwise the best quantized transformer that fits. Failing both, as fit() says."""
     mode, peak = fit(candidate.components, candidate.task, hw, candidate.pipeline)
     if mode not in ROOMY and not (mode and installed) and candidate.gguf:
-        for name, size in candidate.gguf.files.items():
+        for name, size in sorted(candidate.gguf.files.items(), key=lambda item: -item[1]):  # largest is best
             smaller = candidate.components | {QUANTIZED: size / 1e9}  # stays quantized in memory
             quantized, need = fit(smaller, candidate.task, hw, candidate.pipeline)
             if quantized in ROOMY:

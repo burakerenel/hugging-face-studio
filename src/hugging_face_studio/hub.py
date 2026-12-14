@@ -189,7 +189,7 @@ def _candidate(model: dict, task: str, hw: Hardware) -> Candidate | None:
 def _finish(candidate: Candidate, hw: Hardware) -> Candidate:
     whole = all(store.is_complete(d) for d in candidate.downloads)  # with the 16-bit transformer
     candidate.mode, candidate.peak_gb, candidate.quant = plan(candidate, hw, whole)
-    candidate.installed = all(store.is_complete(d) for d in candidate.files)
+    candidate.installed = all(store.is_complete(d) for d in candidate.files) if candidate.quant else whole
     return candidate
 
 
@@ -356,20 +356,23 @@ def _gguf(item: Pick) -> Download | None:
     """The quantized transformers of a pick; None when there are none or the Hub does not list them."""
     if not item.gguf:
         return None
-    repo, names = item.gguf
     try:
-        revision = _info(repo)["sha"]
-        files = _tree(repo, revision)
-        return Download(repo, revision, {name: files[name] for name in names})
+        return _files(*item.gguf)
     except (HubError, KeyError, ValueError, TypeError):
         return None
+
+
+def _files(repo: str, names: tuple[str, ...]) -> Download:
+    """Some files of a repository at its current revision."""
+    revision = _info(repo)["sha"]
+    files = _tree(repo, revision)
+    return Download(repo, revision, {name: files[name] for name in names})
 
 
 @lru_cache(maxsize=8)
 def lora(repo: str, name: str) -> Download:
     """A step-saving LoRA used by the fast and balanced settings."""
-    info = _info(repo)
-    return Download(repo, info["sha"], {name: _tree(repo, info["sha"])[name]})
+    return _files(repo, (name,))
 
 
 def animatediff(hw: Hardware, task: str = "text-to-video") -> Candidate | None:

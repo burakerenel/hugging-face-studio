@@ -83,7 +83,8 @@ class Diffusion:
                 self.pipe = pipe = diffusers.AnimateDiffVideoToVideoPipeline.from_pipe(pipe)
         else:
             half = any(".fp16" in name for name in job["downloads"][0]["files"])
-            parts = {QUANTIZED: self._gguf(diffusers, folders, job["quant"], dtype)} if job.get("quant") else {}
+            quant = job.get("quant")
+            parts = {QUANTIZED: self._gguf(diffusers, folders, quant, dtype)} if quant else {}
             self.pipe = pipe = getattr(diffusers, job["loader"]).from_pretrained(
                 folders[0], dtype=dtype, variant="fp16" if half else None, use_safetensors=True, **parts
             )
@@ -91,8 +92,8 @@ class Diffusion:
                 scheduler = getattr(diffusers, fast["scheduler"])
                 pipe.scheduler = scheduler.from_config(pipe.scheduler.config, **fast["schedule"])
                 pipe.load_lora_weights(folders[-1], weight_name=fast["file"], adapter_name="speed")
-                if job.get("quant"):
-                    self.adapters["speed"] = 1.0  # quantized weights cannot take it in
+                if quant:
+                    self.adapters["speed"] = 1.0  # quantized weights cannot take it in; costs a little per step
                 else:
                     pipe.fuse_lora(adapter_names=["speed"])
                     pipe.unload_lora_weights()  # the fused weights stay
@@ -101,7 +102,7 @@ class Diffusion:
                 pipe.load_lora_weights(folders[1], weight_name=job["style"], adapter_name="style")
                 self.adapters["style"] = STYLE_SCALE
             if self.adapters:
-                pipe.set_adapters(list(self.adapters), list(self.adapters.values()))
+                self._set_adapters()
         if job["mode"] == "sequential" and device == "cuda":
             pipe.enable_sequential_cpu_offload()
         elif job["mode"] == "offload" and device == "cuda":
@@ -111,6 +112,9 @@ class Diffusion:
         for saver in ("enable_slicing", "enable_tiling"):
             if hasattr(getattr(pipe, "vae", None), saver):
                 getattr(pipe.vae, saver)()
+
+    def _set_adapters(self) -> None:
+        self.pipe.set_adapters(list(self.adapters), list(self.adapters.values()))
 
     @staticmethod
     def _gguf(diffusers, folders, name: str, dtype):
@@ -164,7 +168,7 @@ class Diffusion:
         scale = settings.pop("lora_scale", None)
         if job.get("style") and scale is not None and scale != self.adapters["style"]:
             self.adapters["style"] = scale
-            pipe.set_adapters(list(self.adapters), list(self.adapters.values()))
+            self._set_adapters()
         if job["loader"] == ANIMATEDIFF:
             # The module was trained on 16 frames; slide a window over longer clips.
             if settings["num_frames"] > 16:
