@@ -19,12 +19,15 @@ from .schema import Candidate, Download
 FIELDS = ["safetensors", "downloads", "gated", "tags", "sha", "config", "pipeline_tag", "likes", "cardData", "siblings"]
 SORTS = ("trendingScore", "likes", "downloads", "createdAt")
 SD, XL, ZIMAGE, QWEN = "style-sd", "style-xl", "style-zimage", "style-qwen"
-BASES = {  # style -> (base model named by the style, pipeline, model that draws, its weights in GB)
-    SD: ("runwayml/stable-diffusion-v1-5", "StableDiffusionPipeline", "Lykon/dreamshaper-7", 2.8),
+# style -> (base model named by the style, pipeline, model that draws, its weights in GB: main network and the rest)
+BASES = {
+    SD: ("runwayml/stable-diffusion-v1-5", "StableDiffusionPipeline", "Lykon/dreamshaper-7",
+         {"unet": 1.7, "rest": 1.1}),
     XL: ("stabilityai/stable-diffusion-xl-base-1.0", "StableDiffusionXLPipeline",
-         "stabilityai/stable-diffusion-xl-base-1.0", 7.1),
-    ZIMAGE: ("Tongyi-MAI/Z-Image-Turbo", "ZImagePipeline", "Tongyi-MAI/Z-Image-Turbo", 20.5),
-    QWEN: ("Qwen/Qwen-Image", "QwenImagePipeline", "Qwen/Qwen-Image", 57.7),
+         "stabilityai/stable-diffusion-xl-base-1.0", {"unet": 5.1, "rest": 2.0}),
+    ZIMAGE: ("Tongyi-MAI/Z-Image-Turbo", "ZImagePipeline", "Tongyi-MAI/Z-Image-Turbo",
+             {"transformer": 12.3, "rest": 8.2}),
+    QWEN: ("Qwen/Qwen-Image", "QwenImagePipeline", "Qwen/Qwen-Image", {"transformer": 40.9, "rest": 16.8}),
 }
 
 
@@ -166,10 +169,10 @@ def judge(model: dict, hw: Hardware, style: str = "") -> Found | None:
         root = [f for f in files if "/" not in f]
         if len(root) != 1 or NOT_STYLE.search(name) or not STYLE.search(name):
             return None  # several files, a helper network, or the likeness of somebody
-        _, pipeline, _, size = BASES[style]
+        _, pipeline, _, base_gb = BASES[style]
         facts |= {"task": "text-to-image", "pipeline": pipeline, "files": tuple(root),
                   "trigger": _plain(card.get("instance_prompt") or "", 80)}
-        parts = {"base": size, "style": 0.2}
+        parts = base_gb | {"style": 0.2}  # by component, so that offloading is judged as for the base
     else:
         if model.get("gated"):
             return no("gated")

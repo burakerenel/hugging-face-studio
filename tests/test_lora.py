@@ -89,6 +89,8 @@ def test_z_image_styles_are_found_although_turbo_is_in_their_name(mac):
     assert atlas.judge(style_found("someone/Pixel-Art-Z-Image-Turbo"), mac, atlas.ZIMAGE).why == "big"
     for helper in ("someone/z-image-lightning-art", "someone/zimage-turbo-hyper-style"):
         assert atlas.judge(style_found(helper), big, atlas.ZIMAGE) is None
+    rtx_4080 = replace(mac, backend="cuda", vram_gb=16.0, ram_gb=34.0)
+    assert atlas.judge(style_found("someone/Pixel-Art-Z-Image-Turbo"), rtx_4080, atlas.ZIMAGE).mode == "offload"
     candidate = drawer("someone/Pixel-Art-Z-Image-Turbo", "ZImagePipeline", style="style.safetensors")
     assert atlas.tag_of(candidate) == atlas.ZIMAGE
 
