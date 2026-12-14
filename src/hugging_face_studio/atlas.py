@@ -183,7 +183,7 @@ def judge(model: dict, hw: Hardware, style: str = "") -> Found | None:
             return no("engine")
         if rule.pipeline in EXTRA:
             parts["rest"] = EXTRA[rule.pipeline]
-    mode, need = pipelines.fit(parts, facts["task"], hw)
+    mode, need = pipelines.fit(parts, facts["task"], hw, facts["pipeline"])
     return Found(**facts, mode=mode, need_gb=need, why="" if mode else "big")
 
 

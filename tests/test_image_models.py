@@ -13,6 +13,8 @@ DREAMSHAPER = {"safety_checker": 0.61, "text_encoder": 0.25, "unet": 1.72, "vae"
 MAC_64 = Hardware("Darwin", "Apple M2 Max", 68.7, "mps", "Apple M2 Max", 0, 700)
 MAC_128 = replace(MAC_64, ram_gb=137.4)
 MAC_16 = replace(MAC_64, ram_gb=17.2)
+MAC_32 = replace(MAC_64, ram_gb=34.4)
+MAC_48 = replace(MAC_64, ram_gb=51.5)
 RTX_4090 = Hardware("Windows", "x86", 68.7, "cuda", "RTX 4090", 25.8, 700)
 RTX_4080 = replace(RTX_4090, gpu="RTX 4080", vram_gb=16.0)
 RTX_3060 = Hardware("Windows", "x86", 34.0, "cuda", "RTX 3060", 12.9, 700)
@@ -23,7 +25,7 @@ def drawers(hw: Hardware, installed: tuple[str, ...] = ()) -> list[Candidate]:
     for name, pipeline, components in (("Tongyi-MAI/Z-Image-Turbo", "ZImagePipeline", Z_IMAGE),
                                        ("Qwen/Qwen-Image", "QwenImagePipeline", QWEN_IMAGE),
                                        ("Lykon/dreamshaper-7", "StableDiffusionPipeline", DREAMSHAPER)):
-        mode, peak = pipelines.fit(components, "text-to-image", hw)
+        mode, peak = pipelines.fit(components, "text-to-image", hw, pipeline)
         found.append(Candidate(name, "text-to-image", pipeline, 1.0, "apache-2.0", 1, components,
                                [Download(name, "rev", {})], mode, peak, installed=name in installed))
     return found
@@ -36,12 +38,16 @@ def standard(hw: Hardware, installed: tuple[str, ...] = (), chosen: dict | None 
 def test_the_strong_model_is_the_standard_where_it_runs_well():
     assert standard(MAC_64) == "Tongyi-MAI/Z-Image-Turbo"
     assert standard(RTX_4090) == "Tongyi-MAI/Z-Image-Turbo"
+    assert drawers(RTX_4090)[0].mode == "offload"  # the decoding happens while the transformer waits on the CPU
     assert drawers(RTX_4080)[0].mode == "offload"  # whole components take turns on the GPU
     assert standard(RTX_4080) == "Tongyi-MAI/Z-Image-Turbo"
 
 
 def test_small_machines_keep_dreamshaper():
     assert standard(MAC_16) == "Lykon/dreamshaper-7"  # does not fit at all
+    # The weights alone would fit, but decoding a 1024x1024 picture needs about 7.5 GB more (measured).
+    assert standard(MAC_32) == "Lykon/dreamshaper-7"
+    assert standard(MAC_48) == "Tongyi-MAI/Z-Image-Turbo"
     assert standard(RTX_3060) == "Lykon/dreamshaper-7"  # would need layer-by-layer offloading: far too slow
 
 

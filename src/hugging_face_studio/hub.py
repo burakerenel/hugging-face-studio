@@ -187,7 +187,7 @@ def _candidate(model: dict, task: str, hw: Hardware) -> Candidate | None:
 
 
 def _finish(candidate: Candidate, hw: Hardware) -> Candidate:
-    candidate.mode, candidate.peak_gb = fit(candidate.components, candidate.task, hw)
+    candidate.mode, candidate.peak_gb = fit(candidate.components, candidate.task, hw, candidate.pipeline)
     candidate.installed = all(store.is_complete(d) for d in candidate.downloads)
     return candidate
 
