@@ -121,6 +121,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "mode_offload": ("Fits, slower", "Sığar, daha yavaş"),
     "mode_sequential": ("Fits, very slow", "Sığar, çok yavaş"),
     "mode_": ("Too large", "Sığmaz"),
+    "quantized": ("{0}, quantized to {1}", "{0}, {1} nicemlenmiş"),
     "installed": ("Installed", "Kurulu"),
     "found": ("{0} models, {1} fit", "{0} model bulundu, {1} tanesi sığıyor"),
     # Storage page

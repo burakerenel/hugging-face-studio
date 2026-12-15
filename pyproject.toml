@@ -47,6 +47,7 @@ local = [
   "protobuf",
   "ftfy",
   "peft>=0.17",
+  "gguf>=0.10",
   "onnxruntime>=1.22",
   "trimesh>=4",
   "scipy",

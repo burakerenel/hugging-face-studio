@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass, field
 
 from .hardware import Hardware
-from .schema import Candidate, Step
+from .schema import QUANTIZED, Candidate, Step
 
 
 @dataclass(frozen=True)
@@ -204,6 +204,22 @@ def fit(components: dict[str, float], task: str, hw: Hardware, pipeline: str = "
         if sequential <= hw.budget_gb:
             return "sequential", sequential
     return "", full
+
+
+ROOMY = ("full", "offload")  # modes that keep the whole transformer on the GPU while it works
+
+
+def plan(candidate: Candidate, hw: Hardware, installed: bool = False) -> tuple[str, float, str]:
+    """(mode, peak GB, GGUF file). The 16-bit weights where they fit without layer-by-layer offloading, or at all when
+    they are installed already; otherwise the best quantized transformer that fits. Failing both, as fit() says."""
+    mode, peak = fit(candidate.components, candidate.task, hw, candidate.pipeline)
+    if mode not in ROOMY and not (mode and installed) and candidate.gguf:
+        for name, size in sorted(candidate.gguf.files.items(), key=lambda item: -item[1]):  # largest is best
+            smaller = candidate.components | {QUANTIZED: size / 1e9}  # stays quantized in memory
+            quantized, need = fit(smaller, candidate.task, hw, candidate.pipeline)
+            if quantized in ROOMY:
+                return quantized, need, name
+    return mode, peak, ""
 
 
 def video_frames(spec: Spec, seconds: float, fps: int) -> tuple[int, int]:

@@ -123,6 +123,11 @@ SECTIONS = (("create", "explore", "series", "hub", "runs"), ("personas", "knowle
             ("models", "storage", "usage", "system", "computers"), ("settings", "help"))
 
 
+def shown(candidate: Candidate) -> str:
+    """The model's name, with the quantization this machine uses, if any."""
+    return tr("quantized", candidate.model_id, candidate.level) if candidate.quant else candidate.model_id
+
+
 class CreatePage(Page):
     def __init__(self, window: "Window"):
         super().__init__(window)
@@ -1243,7 +1248,7 @@ class ModelsPage(Page):
             choice = Choice()
             for other in others:
                 mark = tr("installed") if other.installed else f"{other.download_gb:.1f} GB"
-                choice.addItem(QIcon(logo(other.owner, 20)), f"{other.model_id}   ·   {mark}", other.model_id)
+                choice.addItem(QIcon(logo(other.owner, 20)), f"{shown(other)}   ·   {mark}", other.model_id)
             choice.setCurrentIndex(choice.findData(c.model_id))
             choice.setEnabled(len(others) > 1)
             choice.setToolTip(c.note)
@@ -1310,7 +1315,7 @@ class ModelsPage(Page):
             seconds, measured = timing.estimate(c.task, c.model_id, TYPICAL.get(c.task, 1), self.window_.hw.backend)
             speed = (("" if measured else "~") + timing.human(seconds)) if c.mode else ""
             category = categories.of_tasks([c.task])[0]
-            cells = (pick((category, categories.NAMES[category])), c.model_id, f"{c.params_b:.2f} B",
+            cells = (pick((category, categories.NAMES[category])), shown(c), f"{c.params_b:.2f} B",
                      f"{c.peak_gb:.1f} GB", f"{c.download_gb:.1f} GB",
                      speed, state, c.license)
             for place, text in enumerate(cells):

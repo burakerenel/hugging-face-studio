@@ -231,6 +231,9 @@ class Download:
         return sum(self.files.values())
 
 
+QUANTIZED = "transformer"  # the component a GGUF file replaces
+
+
 @dataclass
 class Candidate:
     model_id: str
@@ -245,14 +248,33 @@ class Candidate:
     peak_gb: float = 0.0
     installed: bool = False
     note: str = ""  # strengths, for the smart model
+    # Pre-quantized transformers, one GGUF file per level and best first, for machines where 16-bit does not fit
+    gguf: Download | None = field(default=None, repr=False)
+    quant: str = ""  # the GGUF file in use; "" for the 16-bit weights
 
     @property
     def owner(self) -> str:
         return self.model_id.split("/")[0]
 
     @property
+    def level(self) -> str:
+        """The quantization in use, as in Q8_0; "" for 16-bit weights."""
+        return self.quant.removesuffix(".gguf").rsplit("-", 1)[-1]
+
+    @property
+    def files(self) -> list[Download]:
+        """What has to be downloaded: with a GGUF transformer, that one instead of the 16-bit weights."""
+        if not (self.quant and self.gguf):
+            return self.downloads
+        base, *rest = self.downloads
+        kept = {p: s for p, s in base.files.items()
+                if not (p.startswith(f"{QUANTIZED}/") and p.endswith(".safetensors"))}
+        gguf = Download(self.gguf.repo, self.gguf.revision, {self.quant: self.gguf.files[self.quant]})
+        return [Download(base.repo, base.revision, kept), *rest, gguf]
+
+    @property
     def download_gb(self) -> float:
-        return sum(d.size for d in self.downloads) / 1e9
+        return sum(d.size for d in self.files) / 1e9
 
     @property
     def missing_gb(self) -> float:
