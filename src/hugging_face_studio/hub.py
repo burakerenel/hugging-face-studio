@@ -10,7 +10,7 @@ import re
 import struct
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 
 import httpx
@@ -53,6 +53,17 @@ def _get(url: str, **kwargs) -> httpx.Response:
         response.raise_for_status()
         return response
     except httpx.HTTPError as e:
+        raise HubError(f"Hugging Face: {e}") from e
+
+
+def owner(token: str) -> str:
+    """The account a token belongs to, or "" when Hugging Face does not accept it."""
+    try:
+        answer = _client().get(f"{HUB}/api/whoami-v2", headers={"Authorization": f"Bearer {token}"})
+        if answer.status_code in (401, 403):
+            return ""
+        return str(answer.raise_for_status().json().get("name") or "?")
+    except (httpx.HTTPError, ValueError) as e:
         raise HubError(f"Hugging Face: {e}") from e
 
 
@@ -206,12 +217,15 @@ class Pick:
     # Much better but large: the standard wherever it fits without layer-by-layer offloading, even over an installed
     # alternative. Not offered without a GPU, where it would take many minutes per picture.
     upgrade: bool = False
+    revision: str = ""  # a fixed commit, where the safe weights are not in the main branch
 
 
 ONNX_SPEECH = (
     r"(tokenizer|tokenizer_config|Cangjie5_TC)\.json", r"default_voice\.wav",
     r"onnx/(conditional_decoder|embed_tokens|speech_encoder|language_model_q4)\.onnx(_data)?",
 )
+BARK = (r"(config|generation_config|tokenizer|tokenizer_config|special_tokens_map)\.json", r"vocab\.txt",
+        r"model\.safetensors", r"speaker_embeddings/v2/[a-z]{2}_speaker_0_(semantic|coarse|fine)_prompt\.npy")
 QWEN = (r"[^/]+\.(json|txt|jinja)", r"model\.safetensors-\d+-of-\d+\.safetensors")
 SHAP_E = (r".*config\.json", r"tokenizer/.*", r"(prior|renderer|text_encoder|image_encoder)/.*fp16\.safetensors")
 PICKS = (
@@ -234,6 +248,12 @@ PICKS = (
     Pick("speech-recognition", "openai/whisper-small", "whisper", 0.242, "Smaller and less accurate"),
     Pick("audio-classification", "MIT/ast-finetuned-audioset-10-10-0.4593", "transformers", 0.087, "527 sounds"),
     Pick("text-to-speech", "onnx-community/chatterbox-multilingual-ONNX", "chatterbox", 0.8, "", ONNX_SPEECH),
+    # Suno publishes pickles only. These are the same weights as converted by Hugging Face's own bot, in a pull request
+    # that was never merged. The commit is fixed, so nobody can put something else in its place.
+    Pick("text-to-speech", "suno/bark", "bark", 1.12, "Suno's Bark: lively, expressive, takes its time", BARK,
+         revision="afbb34e9057c4b94c1f204eb6f097efdbaaddbec"),
+    Pick("text-to-speech", "suno/bark-small", "bark", 0.42, "Suno's Bark, smaller and quicker, less clear", BARK,
+         revision="4a5e4b1982cc053d534ce4f6f1a9c974569bf488"),
     Pick("text-to-music", "Runware/acestep-v15-turbo-diffusers", "", 1.58, "Songs with vocals or instrumental",
          license="mit (ACE-Step 1.5)"),
     # Understanding pictures and video
@@ -308,13 +328,43 @@ def standards(candidates: list[Candidate], chosen: dict[str, str]) -> list[Candi
     return result
 
 
+PER_JOB = 6
+
+
+def choices(candidates: list[Candidate], preferred: dict[str, str], picked: dict[str, str]) -> list[Candidate]:
+    """What the smart model may decide between, the usual model of every job first.
+
+    `picked` are jobs the user decided for this one request: nothing else is offered for them. `preferred` are the
+    models the user set or kept for good; they are only marked, so that the smart model can weigh them.
+    """
+    rank = {(p.repo, p.task) for p in PICKS}
+    result = []
+    for usual in standards(candidates, preferred | picked):
+        name = job(usual)
+        if picked.get(name) == usual.model_id:
+            result.append(usual)
+            continue
+        first = usual
+        if preferred.get(name) == usual.model_id:
+            first = replace(usual, note=". ".join(filter(None, ("The user prefers this one", usual.note))))
+        rest = [c for c in candidates if job(c) == name and c.model_id != usual.model_id and not is_style(c)
+                and c.mode in ("full", "offload") and c.task == usual.task]
+        rest.sort(key=lambda c: (not c.installed, (c.model_id, c.task) not in rank))  # keeps their order otherwise
+        result += [first, *rest[: PER_JOB - 1]]
+    return result
+
+
 def offered(candidates: list[Candidate], standard: list[Candidate], request: str) -> list[Candidate]:
-    """The standard models and the drawing styles the user added, plus any other that the request mentions by name."""
+    """The standard models and the drawing styles the user added, plus any other that the request mentions by name.
+
+    The name of who made it is enough: people say "use Suno", not "use suno/bark".
+    """
     text = request.lower()
+    makers = {m for c in candidates if len(m := c.owner.lower()) > 3 and re.search(rf"\b{re.escape(m)}", text)}
     rest = [c for c in candidates if c.mode and c not in standard]
     styles = [c for c in rest if is_style(c)]
     named = [c for c in rest if c not in styles
-             and (c.model_id.lower() in text or c.model_id.split("/")[-1].lower() in text)]
+             and (c.owner.lower() in makers or c.model_id.split("/")[-1].lower() in text)]
     return [*standard, *styles, *named]
 
 
@@ -328,7 +378,7 @@ def pick(item: Pick, hw: Hardware) -> Candidate | None:
         return None
     try:
         info = _info(item.repo)
-        revision, pipeline = info["sha"], item.pipeline
+        revision, pipeline = item.revision or info["sha"], item.pipeline
         if pipeline:
             half = pipeline in ("whisper", "assistant", "colqwen2")
             memory, download = inspect_files(item.repo, revision, item.patterns, as_stored=not half)
@@ -386,7 +436,7 @@ def discover(hw: Hardware, min_b: float, max_b: float, per_task: int = 6, refres
 
 
 def _catalog(hw: Hardware, min_b: float, max_b: float, per_task: int, refresh: bool) -> list[Candidate]:
-    key = f"7|{hw.backend}|{hw.budget_gb}|{min_b}|{max_b}|{per_task}"
+    key = f"8|{hw.backend}|{hw.budget_gb}|{min_b}|{max_b}|{per_task}"
     if not refresh and (cached := _read_cache(key, hw)):
         return cached
     try:

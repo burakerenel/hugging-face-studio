@@ -137,6 +137,19 @@ def get_key(provider: str) -> str | None:
     return os.environ.get(env) if env else None
 
 
+HUB = "hub-token"  # the name the token for Hugging Face is saved under; "huggingface" can be a smart model's service
+
+
+def hub_token() -> str:
+    """The token for downloads from Hugging Face, or "" to download without an account."""
+    try:
+        if token := _saved(HUB):
+            return token
+    except KeyringError:
+        pass
+    return os.environ.get("HF_TOKEN", "")
+
+
 def set_key(provider: str, key: str) -> None:
     if identity.inside:
         _keychain("set" if key else "delete", provider, key)

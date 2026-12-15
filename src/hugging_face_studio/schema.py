@@ -198,6 +198,20 @@ class FlowDraft(BaseModel):
     art: str = Field(description="English description of a cover picture: one clear object or scene, no text")
 
 
+class EpisodeDraft(BaseModel):
+    title: str = Field(description="Two to five words, in the user's language")
+    story: str = Field(description="Three to five sentences in the user's language: how it picks up the last moment of "
+                                   "the episode before, what happens, and the exact moment it stops at")
+
+
+class SeriesDraft(BaseModel):
+    title: str = Field(description="Name of the series, two to four words, in the user's language")
+    cast: str = Field(description="English, at most 45 words: every main character with fixed features that an image "
+                                  "model can draw again and again: kind, age, hair or fur, clothes, colors")
+    look: str = Field(description="English, at most 25 words: drawing or photo style, light and colors")
+    episodes: list[EpisodeDraft]
+
+
 class PersonaDraft(BaseModel):
     name: str
     character: str = Field(description="Three or four sentences: who they are and how they talk")

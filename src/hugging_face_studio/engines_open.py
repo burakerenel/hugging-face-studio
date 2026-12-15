@@ -144,6 +144,49 @@ class Voice(Base):
         return path, {"text": job["prompt"]}, []
 
 
+class Bark(Base):
+    """Suno's Bark: writes speech as sound tokens in three rounds, about a sentence or two at a time."""
+
+    VOICES = ("de", "en", "es", "fr", "hi", "it", "ja", "ko", "pl", "pt", "ru", "tr", "zh")
+
+    def load(self, job):
+        from transformers import AutoTokenizer, BarkModel, BarkProcessor
+
+        self.processor = BarkProcessor(AutoTokenizer.from_pretrained(self.folder))
+        half = self.torch.float32 if self.device == "cpu" else self.torch.float16
+        self.model = BarkModel.from_pretrained(self.folder, dtype=half, use_safetensors=True)
+        self.model.to(self.device).eval()
+
+    def run(self, job, inputs, output):
+        import numpy as np
+
+        from .engines import Speech
+
+        language = (job["step"]["language"] or "en").lower()[:2]
+        if language not in self.VOICES:
+            raise ValueError(f"Bark does not speak this language: {language}")
+        # The same voice for every sentence, otherwise each one sounds like somebody else.
+        voice = {f"{part}_prompt": np.load(self.folder / "speaker_embeddings" / "v2" /
+                                           f"{language}_speaker_0_{part}_prompt.npy", allow_pickle=False)
+                 for part in ("semantic", "coarse", "fine")}
+        rate, parts = self.model.generation_config.sample_rate, []
+        sentences = Speech._sentences(job["prompt"], 140)
+        self.torch.manual_seed(job["seed"])
+        for number, sentence in enumerate(sentences, 1):
+            values = self.processor(sentence, voice_preset=voice).to(self.device)
+            history = {k: v.to(self.device) for k, v in values.pop("history_prompt").items()}
+            with self.torch.no_grad():
+                audio = self.model.generate(**values, history_prompt=history, do_sample=True,
+                                            semantic_temperature=job["settings"]["temperature"], min_eos_p=0.05,
+                                            # Not passed on by itself; without it everything takes ten times as long.
+                                            semantic_use_cache=True, coarse_use_cache=True)
+            parts += [audio[0].float().cpu().numpy(), np.zeros(int(rate * 0.15), np.float32)]
+            self.emit("progress", done=number, total=len(sentences))
+        path = output.with_suffix(".wav")
+        media.save_wav(path, np.concatenate(parts), rate)
+        return path, {"text": job["prompt"]}, []
+
+
 class Tune(Base):
     """MusicGen: up to 30 seconds of music or sound."""
 
@@ -240,5 +283,5 @@ class Letters(Base):
         return self.save(output, data)
 
 
-ENGINES = {"writer": Writer, "rewrite": Rewrite, "vits": Voice, "musicgen": Tune, "caption": Caption, "moves": Moves,
-           "letters": Letters}
+ENGINES = {"writer": Writer, "rewrite": Rewrite, "vits": Voice, "bark": Bark, "musicgen": Tune, "caption": Caption,
+           "moves": Moves, "letters": Letters}

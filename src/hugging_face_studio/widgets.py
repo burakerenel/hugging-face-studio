@@ -5,7 +5,7 @@ import time
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -156,6 +156,14 @@ def scroll(widget: QWidget) -> QScrollArea:
     area = QScrollArea(widgetResizable=True, horizontalScrollBarPolicy=Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     area.setWidget(widget)
     return area
+
+
+def closer(dialog) -> QPushButton:
+    """macOS shows a dialog that belongs to a window without a title bar, so it needs a way out of its own."""
+    knob = button(icon="close", name="ghost", tip=tr("close"))
+    knob.setAutoDefault(False)
+    knob.clicked.connect(dialog.reject)
+    return knob
 
 
 def let_go(parent: QWidget | None) -> None:
@@ -717,13 +725,17 @@ class Pipeline(QWidget):
     """Draws a run as connected boxes, left to right, live."""
 
     selected = Signal(str)
+    swap = Signal(str)  # the user wants another model for this step
     W, H, GAP, LANE = 212, 92, 54, 18
 
     def __init__(self):
         super().__init__()
         self.run, self.current = None, ""
         self.boxes: dict[str, QRect] = {}
+        self.swappable: set[str] = set()  # steps whose model can be changed
+        self.swaps: dict[str, str] = {}  # step -> name of the model it gets next time
         self.phase = 0
+        self.scale = 1.0  # `boxes` are in full size; only drawing and the mouse know about this
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.timer = QTimer(self, interval=60)
@@ -755,19 +767,40 @@ class Pipeline(QWidget):
             offset = (tallest - sizes[d]) * (self.H + self.LANE) / 2
             self.boxes[node.id] = QRect(12 + d * (self.W + self.GAP), round(12 + offset + lane * (self.H + self.LANE)),
                                         self.W, self.H)
-        width = max((b.right() for b in self.boxes.values()), default=200) + 14
-        height = max((b.bottom() for b in self.boxes.values()), default=100) + 14
-        self.setMinimumSize(width, height)
+        self.setMinimumSize(self.full_size() * self.scale)
+
+    def full_size(self) -> QSize:
+        return QSize(max((b.right() for b in self.boxes.values()), default=200) + 14,
+                     max((b.bottom() for b in self.boxes.values()), default=100) + 14)
+
+    def set_scale(self, scale: float) -> None:
+        self.scale = scale
+        self.setMinimumSize(self.full_size() * scale)
+        self.update()
+
+    def _spot(self, event) -> QPoint:
+        return (event.position() / self.scale).toPoint()
+
+    def box_at(self, event) -> str:
+        return next((name for name, box in self.boxes.items() if box.contains(self._spot(event))), "")
 
     def mousePressEvent(self, event) -> None:
-        for name, box in self.boxes.items():
-            if box.contains(event.position().toPoint()):
-                self.select(name)
-                self.selected.emit(name)
+        if name := self.box_at(event):
+            self.select(name)
+            self.selected.emit(name)
+            if name in self.swappable and self.knob(name).contains(self._spot(event)):
+                self.swap.emit(name)
+
+    def knob(self, name: str) -> QRect:
+        """Where the sign for another model is in a box."""
+        box = self.boxes[name]
+        return QRect(box.right() - 34, box.bottom() - 34, 28, 28)
 
     def mouseMoveEvent(self, event) -> None:
-        over = any(b.contains(event.position().toPoint()) for b in self.boxes.values())
-        self.setCursor(Qt.CursorShape.PointingHandCursor if over else Qt.CursorShape.ArrowCursor)
+        spot = self._spot(event)
+        knob = any(n in self.boxes and self.knob(n).contains(spot) for n in self.swappable)
+        self.setToolTip(tr("swap") if knob else "")
+        self.setCursor(Qt.CursorShape.PointingHandCursor if self.box_at(event) else Qt.CursorShape.ArrowCursor)
 
     def keyPressEvent(self, event) -> None:
         names = list(self.boxes)
@@ -787,7 +820,8 @@ class Pipeline(QWidget):
         if not self.run:
             return
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        painter.scale(self.scale, self.scale)
         # The run grows in another thread, so draw only the boxes that are already laid out.
         nodes = {n.id: n for n in list(self.run.nodes) if n.id in self.boxes}
         for node in nodes.values():
@@ -856,7 +890,10 @@ class Pipeline(QWidget):
         metrics = QFontMetrics(font)
         painter.setPen(QColor(theme.MUTED))
         name = node.subtitle or tr("tool")
-        if node.place:
+        if new := self.swaps.get(node.id):
+            name = f"→ {new}"
+            painter.setPen(QColor(theme.GLOW))
+        elif node.place:
             name = f"{node.place}  ·  {name}"
         painter.drawText(box.left() + 14, box.top() + 49,
                          metrics.elidedText(name, Qt.TextElideMode.ElideMiddle, box.width() - 28))
@@ -879,6 +916,12 @@ class Pipeline(QWidget):
             painter.setPen(QColor(theme.MUTED))
             painter.drawText(box.right() - 14 - metrics.horizontalAdvance(spent), box.top() + 70, spent)
         painter.setPen(Qt.PenStyle.NoPen)
+        if node.id in self.swappable:
+            knob = self.knob(node.id)
+            painter.setBrush(QColor(theme.LINE))
+            painter.drawRoundedRect(knob, 7, 7)
+            painter.drawPixmap(knob.left() + 6, knob.top() + 6,
+                               theme.pixmap("swap", theme.GLOW if node.id in self.swaps else theme.TEXT, 16))
         painter.setBrush(state)
         painter.drawEllipse(QPoint(box.right() - 14, box.top() + 20), 4, 4)
         if live:
@@ -893,6 +936,107 @@ class Pipeline(QWidget):
                 track = QRectF(track.left() + (track.width() - width) * (0.5 + 0.5 * _wave(self.phase)), track.top(),
                                width, 4)
             painter.drawRoundedRect(track, 2, 2)
+
+
+class Board(QScrollArea):
+    """The pipeline with zoom: buttons, Ctrl or ⌘ with the wheel, two fingers on a trackpad, + - 0 on the keyboard.
+
+    Until the user picks a size it shrinks by itself so that everything fits, but never until it is unreadable."""
+
+    SMALLEST, READABLE, LARGEST = 0.2, 0.6, 2.0
+
+    def __init__(self, graph: Pipeline):
+        super().__init__(widgetResizable=True)
+        self.graph, self.auto, self.grip = graph, True, None
+        self.setWidget(graph)
+        self.knobs = QWidget(self)
+        self.knobs.setObjectName("zoom")
+        out, into = button(icon="minus", name="ghost", tip=tr("zoom_out")), button(icon="plus", name="ghost",
+                                                                                   tip=tr("zoom_in"))
+        self.size_ = button("100%", name="ghost", tip=tr("zoom_full"))
+        self.size_.setFixedWidth(62)
+        fit = button(icon="fit", name="ghost", tip=tr("zoom_fit"))
+        out.clicked.connect(lambda: self.zoom(self.graph.scale / 1.2))
+        into.clicked.connect(lambda: self.zoom(self.graph.scale * 1.2))
+        self.size_.clicked.connect(lambda: self.zoom(1.0))
+        fit.clicked.connect(self.fit)
+        self.knobs.setLayout(row(out, self.size_, into, fit, spacing=0, margins=(2, 2, 2, 2)))
+        graph.installEventFilter(self)
+
+    def show_run(self, run) -> None:
+        self.graph.show_run(run)
+        self._adapt()
+
+    def see(self, name: str) -> None:
+        box, scale = self.graph.boxes[name], self.graph.scale
+        self.ensureVisible(round(box.right() * scale), round(box.center().y() * scale), 60, 40)
+
+    def _fitting(self, least: float) -> float:
+        room, size = self.maximumViewportSize(), self.graph.full_size()
+        return max(least, min(1.0, room.width() / size.width(), room.height() / size.height()))
+
+    def _adapt(self) -> None:
+        if self.auto and self.graph.run:
+            self._apply(self._fitting(self.READABLE))
+
+    def _apply(self, scale: float) -> None:
+        if abs(scale - self.graph.scale) > 0.001:
+            self.graph.set_scale(scale)
+            self.size_.setText(f"{scale:.0%}")
+
+    def fit(self) -> None:
+        """Everything at once, however small."""
+        self.auto = False
+        self._apply(self._fitting(self.SMALLEST))
+
+    def zoom(self, scale: float, around: QPointF | None = None) -> None:
+        """`around` is the point of the view that stays where it is."""
+        self.auto = False
+        around = around or QPointF(self.viewport().rect().center())
+        bars, old = (self.horizontalScrollBar(), self.verticalScrollBar()), self.graph.scale
+        spots = (around.x(), around.y())
+        held = [(bar.value() + spot) / old for bar, spot in zip(bars, spots, strict=True)]
+        self._apply(max(self.SMALLEST, min(self.LARGEST, scale)))
+        QApplication.sendPostedEvents(self.graph.parentWidget(), QEvent.Type.LayoutRequest)
+        for bar, spot, point in zip(bars, spots, held, strict=True):
+            bar.setValue(round(point * self.graph.scale - spot))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.knobs.adjustSize()
+        self.knobs.move(self.width() - self.knobs.width() - 18, 8)
+        self.knobs.raise_()
+        self._adapt()
+
+    def eventFilter(self, watched, event) -> bool:
+        kind = event.type()
+        if kind == QEvent.Type.Wheel and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            spot = QPointF(self.graph.mapTo(self.viewport(), event.position().toPoint()))
+            self.zoom(self.graph.scale * 1.0015 ** (event.angleDelta().y() or event.pixelDelta().y()), spot)
+            return True
+        if kind == QEvent.Type.NativeGesture and event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture:
+            spot = QPointF(self.graph.mapTo(self.viewport(), event.position().toPoint()))
+            self.zoom(self.graph.scale * (1 + event.value()), spot)
+            return True
+        if kind == QEvent.Type.KeyPress and event.text() in ("+", "-", "0"):
+            if event.text() == "0":
+                self.fit()
+            else:
+                self.zoom(self.graph.scale * (1.2 if event.text() == "+" else 1 / 1.2))
+            return True
+        # Hold an empty place and drag to move around.
+        if kind == QEvent.Type.MouseButtonPress and not self.graph.box_at(event):
+            self.grip = (event.globalPosition(), self.horizontalScrollBar().value(), self.verticalScrollBar().value())
+            self.graph.setCursor(Qt.CursorShape.ClosedHandCursor)
+        elif kind == QEvent.Type.MouseMove and self.grip:
+            start, x, y = self.grip
+            moved = event.globalPosition() - start
+            self.horizontalScrollBar().setValue(round(x - moved.x()))
+            self.verticalScrollBar().setValue(round(y - moved.y()))
+            return True
+        elif kind == QEvent.Type.MouseButtonRelease:
+            self.grip = None
+        return super().eventFilter(watched, event)
 
 
 def _wave(phase: int) -> float:

@@ -1,15 +1,17 @@
 """Pages for all of Hugging Face: search every model, see what runs here, and draw a surprise."""
 
-from PySide6.QtCore import QTimer, QUrl
+import contextlib
+
+from PySide6.QtCore import QLocale, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QLineEdit, QWidget
 
-from . import atlas, brands, categories, peers, theme, timing
+from . import atlas, brands, categories, hub, peers, theme, timing
 from .explore import TYPICAL
 from .i18n import pick, tr
 from .live import logo
 from .schema import TASKS, Candidate
-from .widgets import Card, Ghost, Grid, Job, Page, background, button, column, label, plain, row, scroll
+from .widgets import Card, Ghost, Grid, Job, Page, background, button, closer, column, label, plain, row, scroll
 
 MARGINS = (30, 24, 30, 20)
 
@@ -65,6 +67,16 @@ class FoundCard(Card):
         self.setToolTip(f"{found.repo}\n{found.license}")
 
 
+LANGUAGES = ("ar az bg bn ca cs da de el en es et eu fa fi fr he hi hr hu hy id it ja ka kk ko ku lt lv mk ms nl no pl "
+             "pt ro ru sk sl sq sr sv sw ta te th tr uk ur uz vi zh").split()
+
+
+def _language(code: str) -> str:
+    """Its name in that language, with the code, which is what people know from model names."""
+    name = QLocale(code).nativeLanguageName() or code
+    return f"{name[0].upper()}{name[1:]}  ({code})"
+
+
 class HubPage(Page):
     def __init__(self, window):
         super().__init__(window)
@@ -76,6 +88,13 @@ class HubPage(Page):
             self.tag.addItem(theme.icon(kind, theme.KIND.get(kind, theme.MUTED)), tag_name(tag), tag)
         self.tag.setMinimumWidth(230)
         self.tag.activated.connect(lambda: self.search())
+        self.language = QComboBox()
+        self.language.addItem(tr("hub_any_language"), "")
+        own = tr("language_code")
+        for code in sorted(LANGUAGES, key=lambda c: (c != own, _language(c).casefold())):
+            self.language.addItem(_language(code), code)
+        self.language.setToolTip(tr("hub_language_tip"))
+        self.language.activated.connect(lambda: self.search())
         self.sort = QComboBox()
         for sort in atlas.SORTS:
             self.sort.addItem(tr(f"hub_{sort}"), sort)
@@ -98,7 +117,8 @@ class HubPage(Page):
         body.setLayout(column(self.grid, row(1, self.more, 1), 1, spacing=16))
         self.setLayout(column(
             row((label(tr("hub"), "h1"), 1), luck), label(tr("hub_intro", window.hw.budget_gb), "muted"),
-            row((self.words, 1), self.tag, self.sort, self.runs, spacing=10), self.info, (scroll(body), 1),
+            row((self.words, 1), self.runs, spacing=14), row(self.tag, self.language, self.sort, 1, spacing=10),
+            self.info, (scroll(body), 1),
             spacing=14, margins=MARGINS))
         self.fresh = True
 
@@ -118,10 +138,17 @@ class HubPage(Page):
         self.more.hide()
         self.info.setText(tr("hub_looking"))
         query = {"tag": self.tag.currentData(), "words": self.words.text(), "sort": self.sort.currentData(),
-                 "runs": self.runs.isChecked(), "url": self.next if more else ""}
+                 "runs": self.runs.isChecked(), "language": self.language.currentData(),
+                 "url": self.next if more else ""}
 
         def look():
             result = atlas.browse(window.hw, **query)
+            if query["language"] and query["tag"] == "text-to-speech" and not (more or query["words"].strip()):
+                # One small voice for nearly every language, but the models do not name theirs.
+                language = QLocale(query["language"]).language()
+                code = QLocale.languageToCode(language, QLocale.LanguageCodeType.ISO639Part3)
+                with contextlib.suppress(hub.HubError):
+                    result[0].insert(0, atlas.find(f"facebook/mms-tts-{code}", query["tag"], window.hw))
             brands.fetch(f.owner for f in result[0])
             return result
 
@@ -192,7 +219,7 @@ class LuckyDialog(QDialog):
         self.again.clicked.connect(self.draw)
         self.go = button(tr("lucky_go"), "play", "primary", color="white")
         self.go.clicked.connect(self.start)
-        self.setLayout(column(row(self.mark, self.kind, 1), self.name, self.about, self.facts, 1,
+        self.setLayout(column(row(self.mark, self.kind, 1, closer(self)), self.name, self.about, self.facts, 1,
                               row(self.again, 1, self.go), spacing=12, margins=(28, 26, 28, 22)))
         self.spin = QTimer(self, interval=90)
         self.spin.timeout.connect(self._spin)

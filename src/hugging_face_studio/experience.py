@@ -61,6 +61,8 @@ def settings_of(step: dict) -> dict:
 def _key(run) -> str:
     about = [" ".join(run.request.casefold().split()), [f["kind"] for f in run.files], run.knowledge,
              list(run.steps), [[s["task"], s["model_id"]] for s in run.flow]]
+    if run.models:  # the same words with other models are another request
+        about.append(sorted(run.models.items()))
     return hashlib.sha256(json.dumps(about, ensure_ascii=False).encode()).hexdigest()[:24]
 
 
@@ -85,6 +87,17 @@ def _plan_of(run) -> Plan | None:
         return None
 
 
+def prefer(task: str, before: str, now: str) -> None:
+    """The user likes another model better: use it in the known plans too."""
+    with _lock:
+        data = load()
+        for known in data["plans"].values():
+            for step in known["plan"]["steps"]:
+                if (step["task"], step["model_id"]) == (task, before):
+                    step |= {"model_id": now, "inference_steps": None, "guidance_scale": None, "fps": None}
+        _save(data)
+
+
 # --- Lessons ---
 def clean(error: str) -> str:
     """An error message without anything that could tell who or where the user is."""
@@ -106,13 +119,15 @@ def _fix(failed, later: list) -> dict | None:
     return None
 
 
-def learn(run, hw: Hardware) -> None:
-    """Look back at a run that has ended."""
+def learn(run, hw: Hardware, plans: bool = True) -> None:
+    """Look back at a run that has ended. Without `plans` what is known about its request stays as it is."""
     if run.state not in ("done", "failed"):
         return
     with _lock:
         data = load()
-        if run.state == "done" and (plan := _plan_of(run)):
+        if not plans:
+            pass
+        elif run.state == "done" and (plan := _plan_of(run)):
             data["plans"][_key(run)] = {"plan": plan.model_dump(), "time": time.time()}
         elif any(n.kind == "think" for n in run.nodes):
             data["plans"].pop(_key(run), None)

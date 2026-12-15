@@ -206,8 +206,10 @@ def _rule(tag: str, model: dict, tags: set[str]) -> Rule | None:
 
 
 def page(hw: Hardware, tag: str = "", words: str = "", sort: str = SORTS[0], url: str = "", runs: bool = True,
-         limit: int = 200, **more) -> tuple[list[Found], str, int]:
-    """One page of all models: (judged results, address of the next page, how many were looked at)."""
+         limit: int = 200, language: str = "", **more) -> tuple[list[Found], str, int]:
+    """One page of all models: (judged results, address of the next page, how many were looked at).
+
+    `language` is a code such as "tr"; only models whose authors name that language are found then."""
     style = tag if tag in BASES else ""
     if url:
         if not url.startswith(f"{HUB}/api/models"):
@@ -217,13 +219,17 @@ def page(hw: Hardware, tag: str = "", words: str = "", sort: str = SORTS[0], url
         query = {"sort": sort, "limit": limit, "expand[]": FIELDS} | more
         if words.strip():
             query["search"] = words.strip()
+        must = [language] if language else []
         if style:
-            query["filter"] = f"base_model:adapter:{BASES[style][0]}"
+            must.append(f"base_model:adapter:{BASES[style][0]}")
         elif tag:
             query["pipeline_tag"] = tag
         if runs and not style:  # let the server leave out what cannot run anyway
-            query |= {"gated": "false", "filter": "safetensors"}
+            must.append("safetensors")
+            query["gated"] = "false"
             query.setdefault("num_parameters", f"max:{int(hw.budget_gb * 1e9)}")
+        if must:
+            query["filter"] = must
         answer = hub._get(f"{HUB}/api/models", params=query)
     models = answer.json()
     found = [f for f in (judge(m, hw, style) for m in models) if f and (not runs or not f.why)]

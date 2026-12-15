@@ -10,7 +10,7 @@ from .personas import LANGUAGES, Persona
 from .pipelines import SPECS
 from .providers import Provider
 from .runner import output_kind
-from .schema import MODEL_TASKS, TASKS, Candidate, FlowDraft, Output, PersonaDraft, Plan, Step
+from .schema import MODEL_TASKS, TASKS, Candidate, FlowDraft, Output, PersonaDraft, Plan, SeriesDraft, Step
 
 SYSTEM = """\
 You are the mind of a creative studio that runs on the user's own computer. Small open models do the manual work; \
@@ -25,9 +25,15 @@ label many rows.
 - Use as few steps as the request deserves, but do combine models when that clearly improves the result: draw \
 then cut out then make 3D; write then speak then put under a video; detect then blur; transcribe then subtitle.
 - `inputs` lists ids of earlier steps or attached files, in the order the task expects.
-- The studio has one standard model per task, listed under it; a second one is there only for a different job, or \
-because the user asked for it by name. Use exactly these model_id values and follow each model's hint. They all fit \
-this machine.
+- Decide for this very request which of the listed models does each step. The first one of a task is the usual \
+choice and well tested; take another one when its hint suits the request better. An installed model starts at once: \
+choose one with a download_gb only when the result gains from it, and a large download only when the user wants that \
+model or quality. Stay with one model for the same kind of step within a request, so that pictures and voices match. \
+Where only one model is listed, the user may have picked it: use it. Use exactly these model_id values and follow each \
+model's hint. They all fit this machine.
+- When the user names a model, or who made it, and it is listed, use that one. When it is not listed, never put \
+another in its place silently: return no steps, and say in `answer` that this model is not available here and which \
+listed ones could do it, so that the user can decide. Only go on with another one if the user allowed that.
 - A text-to-image model whose hint calls it a drawing style draws everything in that one look. Use it when the request \
 wants that look, write its trigger words into the prompt, and set lora_scale only when the style should show less or \
 more than usual.
@@ -236,6 +242,25 @@ def draft_flow(provider: Provider, model: str, idea: str, knowledge: dict | None
     if knowledge:
         system += f"\n<knowledge>\n{json.dumps(knowledge, ensure_ascii=False)}\n</knowledge>"
     return provider.ask(model, system, idea, [], FlowDraft)
+
+
+def draft_series(provider: Provider, model: str, idea: str, count: int, seconds: int,
+                 before: dict | None = None, knowledge: dict | None = None) -> SeriesDraft:
+    """Write the story of a series, or more episodes for one that exists."""
+    system = (
+        "You plan a series of short narrated videos that small local models will draw and speak. "
+        f"Write exactly {count} episodes of about {seconds} seconds each, so one or two simple scenes per episode. "
+        "Every episode starts at the very moment, in the very place, where the one before it stopped, and all but the "
+        "last stop at a moment that makes people want the next one. The last one may close the story. Keep the cast "
+        "small and easy to draw. Invent the characters; do not use real people or characters from films or games."
+    )
+    if before:
+        system += ("\nThe series exists already. Return only the new episodes, which go on after its last one, and "
+                   f"repeat title, cast and look unchanged.\n<series>\n{json.dumps(before, ensure_ascii=False)}\n"
+                   "</series>")
+    if knowledge:
+        system += f"\n<knowledge>\n{json.dumps(knowledge, ensure_ascii=False)}\n</knowledge>"
+    return provider.ask(model, system, idea, [], SeriesDraft)
 
 
 def draft_persona(provider: Provider, model: str, idea: str) -> PersonaDraft:

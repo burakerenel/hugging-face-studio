@@ -28,11 +28,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, auth, compatible, connect_claude, experience, flows, notify, paths, store
+from . import __version__, auth, compatible, connect_claude, experience, flows, hub, notify, paths, store
 from .i18n import TEXT, tr
 from .providers import PROVIDERS, add_service, connect
-from .settings import get_key, set_key
-from .widgets import Job, background, button, column, label, row, scroll, table
+from .settings import HUB, get_key, hub_token, set_key
+from .widgets import Job, background, button, closer, column, label, row, scroll, table
 
 
 class StoragePage(QWidget):
@@ -158,7 +158,8 @@ class ShareDialog(QDialog):
         copy, send = button(tr("copy"), "save"), button(tr("experience_open"), "hub", "primary", color="white")
         copy.clicked.connect(lambda: QApplication.clipboard().setText(self.text.toPlainText()))
         send.clicked.connect(self.send)
-        self.setLayout(column(label(tr("experience_share"), "h2"), label(tr("experience_hint"), "muted"),
+        self.setLayout(column(row((label(tr("experience_share"), "h2"), 1), closer(self)),
+                              label(tr("experience_hint"), "muted"),
                               (self.text, 1), row(1, copy, send), margins=(22, 20, 22, 18), spacing=10))
 
     def send(self) -> None:
@@ -187,7 +188,8 @@ class ServiceDialog(QDialog):
         own = button(tr("service_take"), "plus")
         own.clicked.connect(self.take_own)
         self.setLayout(column(
-            label(tr("service_add"), "h2"), label(tr("service_hint"), "muted"), self.search, (self.list, 1),
+            row((label(tr("service_add"), "h2"), 1), closer(self)),
+            label(tr("service_hint"), "muted"), self.search, (self.list, 1),
             row((self.note, 1), take), label(tr("service_own"), "h3"), row((self.name, 1), (self.url, 2), own),
             margins=(22, 20, 22, 18), spacing=10))
         background(self, compatible.catalog, self.loaded, lambda e: self.note.setText(str(e)))
@@ -290,6 +292,24 @@ class SettingsPage(QWidget):
         form.addRow(tr("model"), self._row(self.model, self.refresh))
         form.addRow("", self.message)
 
+        self.hub_key = QLineEdit(echoMode=QLineEdit.EchoMode.Password, placeholderText=tr("hub_paste"))
+        self.hub_save = button(tr("save_key"))
+        self.hub_save.clicked.connect(self.save_hub_token)
+        self.hub_key.returnPressed.connect(self.hub_save.click)
+        self.hub_get = button(tr("hub_get"), "share", "ghost")
+        self.hub_get.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://huggingface.co/settings/tokens")))
+        self.hub_remove = button(tr("hub_remove"), "trash", "ghost")
+        self.hub_remove.clicked.connect(self.remove_hub_token)
+        self.hub_message = label(name="muted")
+        self.hub_message.setMinimumWidth(620)
+        hugging = QGroupBox(tr("hub_account"))
+        form = QFormLayout(hugging, fieldGrowthPolicy=QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form.setVerticalSpacing(10)
+        form.addRow("", self._note("hub_note"))
+        form.addRow("Token", self._row(self.hub_key, self.hub_save, self.hub_get, self.hub_remove))
+        form.addRow("", self.hub_message)
+        self.show_hub_token()
+
         self.check = QCheckBox(tr("check_result"), checked=settings.check_result)
         self.share = QCheckBox(tr("share_previews"), checked=settings.share_previews)
         self.language = QComboBox()
@@ -369,6 +389,7 @@ class SettingsPage(QWidget):
         layout.setContentsMargins(28, 22, 28, 20)
         layout.addWidget(label(tr("settings"), "h1"))
         layout.addWidget(smart)
+        layout.addWidget(hugging)
         layout.addWidget(claude)
         layout.addWidget(learned)
         layout.addWidget(other)
@@ -437,6 +458,45 @@ class SettingsPage(QWidget):
         super().showEvent(event)
         known = experience.load()
         self.learned.setText(tr("experience_count", len(known["plans"]), len(known["lessons"])))
+
+    def show_hub_token(self, text: str = "") -> None:
+        saved = bool(hub_token())
+        self.hub_remove.setVisible(saved)
+        self.hub_get.setVisible(not saved)
+        self.hub_message.setText(text or tr("hub_saved" if saved else "hub_none"))
+
+    def save_hub_token(self) -> None:
+        """Ask Hugging Face first, so that a mistyped token is noticed here and not in a download."""
+        token = self.hub_key.text().strip()
+        if not token:
+            return
+
+        def work() -> str:
+            if name := hub.owner(token):
+                set_key(HUB, token)
+            return name
+
+        def done(name: str) -> None:
+            self.hub_save.setEnabled(True)
+            if name:
+                self.hub_key.clear()
+            self.show_hub_token(tr("hub_works", name) if name else tr("hub_refused"))
+
+        def failed(error: Exception) -> None:
+            self.hub_save.setEnabled(True)
+            self.hub_message.setText(str(error))
+
+        self.hub_save.setEnabled(False)
+        self.hub_message.setText(tr("hub_checking"))
+        background(self, work, done, failed)
+
+    def remove_hub_token(self) -> None:
+        try:
+            set_key(HUB, "")
+        except Exception as e:  # keyring backends raise their own, undocumented types
+            self.hub_message.setText(str(e))
+            return
+        self.show_hub_token()
 
     def forget_experience(self) -> None:
         if QMessageBox.question(self, "Hugging Face Studio", tr("experience_sure")) == QMessageBox.StandardButton.Yes:

@@ -76,14 +76,28 @@ def _size(path: Path) -> int:
     return total
 
 
-def ensure(download: Download, progress: Callable[[int, int], None] = lambda done, total: None) -> Path:
+def _fetch(repo: str, name: str, revision: str, path: Path, token: str) -> None:
+    """One file. Only public models are used, so a token that has expired must not stand in the way."""
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import HfHubHTTPError
+
+    try:
+        hf_hub_download(repo, name, revision=revision, local_dir=path, token=token or False)
+    except HfHubHTTPError as e:
+        if not token or e.response.status_code not in (401, 403):
+            raise
+        print("Hugging Face did not accept the token in Settings; downloading without it", flush=True)
+        hf_hub_download(repo, name, revision=revision, local_dir=path, token=False)
+
+
+def ensure(
+    download: Download, progress: Callable[[int, int], None] = lambda done, total: None, token: str = "",
+) -> Path:
     """Download whatever is missing into models/<org>--<name> and mark the model as used."""
     path = folder(download.repo)
     if is_complete(download):
         touch(download.repo)
         return path
-
-    from huggingface_hub import hf_hub_download
 
     path.mkdir(parents=True, exist_ok=True)
     present = _size(path)
@@ -107,7 +121,7 @@ def ensure(download: Download, progress: Callable[[int, int], None] = lambda don
     thread.start()
     try:
         for name in download.files:
-            hf_hub_download(download.repo, name, revision=download.revision, local_dir=path, token=False)
+            _fetch(download.repo, name, download.revision, path, token)
     finally:
         stop.set()
         thread.join()

@@ -16,6 +16,67 @@ TEXT: dict[str, tuple[str, str]] = {
     ),
     "go": ("Create", "Üret"),
     "stop": ("Stop", "Durdur"),
+    "zoom_in": ("Zoom in (Ctrl or ⌘ and the mouse wheel)", "Yakınlaştır (Ctrl ya da ⌘ ile fare tekerleği)"),
+    "zoom_out": ("Zoom out", "Uzaklaştır"), "zoom_fit": ("Show everything", "Hepsini göster"),
+    "zoom_full": ("Full size", "Gerçek boyut"),
+    "series": ("Series", "Dizi"),
+    "series_head": ("Series Builder", "Dizi Oluşturucu"),
+    "series_intro": ("Videos that belong together: same characters, same look, and every episode starts at the moment "
+                     "the one before it ended.",
+                     "Birbirine bağlı videolar: aynı karakterler, aynı görünüm. Her bölüm, bir öncekinin bittiği andan "
+                     "başlar."),
+    "series_idea": ("What is the series about? For example: a little fox looks for the star that fell into the forest",
+                    "Dizi ne anlatsın? Örneğin: küçük bir tilki ormana düşen yıldızı arıyor"),
+    "series_count": ("Episodes", "Bölüm"), "series_length": ("Length of each", "Her birinin süresi"),
+    "series_seconds": ("{} s", "{} sn"),
+    "series_shape_tall": ("Vertical", "Dikey"), "series_shape_wide": ("Wide", "Yatay"),
+    "series_write": ("Write the story", "Hikâyeyi yaz"),
+    "series_writing": ("The story is being written …", "Hikâye yazılıyor …"),
+    "series_mine": ("Your series", "Dizilerin"),
+    "series_none": ("No series yet. Write an idea above and start.", "Henüz dizi yok. Yukarıya fikrini yaz ve başla."),
+    "series_progress": ("{} of {} episodes ready", "{} / {} bölüm hazır"),
+    "series_cast": ("Characters (the same in every episode)", "Karakterler (her bölümde aynı)"),
+    "series_look": ("Look (the same in every episode)", "Görünüm (her bölümde aynı)"),
+    "series_all": ("Make all episodes", "Bütün bölümleri üret"),
+    "series_rest": ("Make the rest", "Kalanları üret"),
+    "series_pause": ("Stop after this one", "Bu bölümden sonra dur"),
+    "series_join": ("Join into one video", "Tek videoda birleştir"),
+    "series_joining": ("The episodes are being joined …", "Bölümler birleştiriliyor …"),
+    "series_more": ("Add an episode", "Bölüm ekle"),
+    "series_make": ("Make this episode", "Bu bölümü üret"), "series_remake": ("Make again", "Yeniden üret"),
+    "series_process": ("Show how it is made", "Nasıl yapıldığını göster"),
+    "series_watch": ("Watch", "İzle"),
+    "series_wait": ("First make the episode before it: this one starts with its last frame.",
+                    "Önce bir önceki bölümü üret: bu bölüm onun son karesiyle başlıyor."),
+    "series_stale": ("The episode before it has changed. Make this one again to connect them.",
+                     "Önceki bölüm değişti. Bağlansınlar diye bunu yeniden üret."),
+    "series_no_video": ("This try brought no video.", "Bu denemeden video çıkmadı."),
+    "series_delete": ("Delete this series and its videos?", "Bu dizi ve videoları silinsin mi?"),
+    "series_drop": ("Remove the last episode", "Son bölümü çıkar"),
+    "series_ask": ("{0} · Episode {1}/{2}: {3}\n\nMake this episode of the series as one finished video of about {4} "
+                   "seconds, {5}, with narration, quiet music and subtitles.",
+                   "{0} · Bölüm {1}/{2}: {3}\n\nDizinin bu bölümünü yaklaşık {4} saniyelik, {5} tek bir video olarak "
+                   "hazırla: anlatım, hafif müzik ve altyazı olsun."),
+    "series_tall": ("vertical (9:16)", "dikey (9:16)"), "series_wide": ("wide (16:9)", "yatay (16:9)"),
+    "series_so_far": ("What happened so far:", "Buraya kadar olanlar:"),
+    "series_go_on": ("The attached picture is the last frame of the episode before. Open the episode with exactly this "
+                     "picture, as the first scene with a slow camera move, and let the narration go on from that "
+                     "moment. Do not tell the earlier episodes again.",
+                     "Ekteki resim önceki bölümün son karesi. Bölümü aynen bu resimle aç: ilk sahne o olsun, kamera "
+                     "yavaşça hareket etsin, anlatım da o andan devam etsin. Önceki bölümleri baştan anlatma."),
+    "series_story": ("What happens in this episode:", "Bu bölümde olanlar:"),
+    "series_leave": ("Stop at the moment that leads to the next episode, “{}”, without telling it.",
+                     "Sonraki bölüme (“{}”) götüren anda bitir, ama onu anlatma."),
+    "series_same": ("Put these two descriptions word for word into every picture prompt, so that everybody looks the "
+                    "same in all episodes:",
+                    "Herkes bütün bölümlerde aynı görünsün diye şu iki tarifi her resim komutuna kelimesi kelimesine "
+                    "koy:"),
+    "series_models": ("Use the same models as in the first episode, where these jobs are needed:",
+                      "Bu işler gerektiğinde ilk bölümdeki modellerin aynısını kullan:"),
+    "series_end": ("The last step must be the finished video. In your answer, tell in two or three sentences what "
+                   "happened in this episode and where it stopped.",
+                   "Son adım bitmiş video olmalı. Cevabında bu bölümde ne olduğunu ve nerede bittiğini iki üç cümleyle "
+                   "anlat."),
     "explore": ("Explore", "Keşfet"),
     "again": ("New request", "Yeni istek"),
     "open_folder": ("Open folder", "Klasörü aç"),
@@ -332,10 +393,10 @@ TEXT: dict[str, tuple[str, str]] = {
     # Standard models
     "standard_models": ("Standard models", "Standart modeller"), "every_model": ("All models", "Tüm modeller"),
     "standard_intro": (
-        "One model does each job, every time. Change it here and it stays changed; the smart model uses only these, "
-        "unless you name another one in your request.",
-        "Her işi hep aynı model yapar. Buradan değiştirirsen öyle kalır. Akıllı model yalnızca bunları kullanır; "
-        "istekte başka bir modelin adını yazarsan o hariç.",
+        "The usual model for each job. The smart model decides on the spot and takes another one when it suits the "
+        "request better. One you set here is marked as your favorite. To fix a model, pick it under Create.",
+        "Her iş için alışılmış model. Akıllı model anlık karar verir; isteğe daha çok uyan varsa onu kullanır. Buradan "
+        "seçtiğin, tercihin olarak ona bildirilir. Kesin bir model istersen Üret ekranında seç.",
     ),
     "standard_reset": ("Recommended ones", "Önerilenlere dön"), "col_standard": ("Model used", "Kullanılan model"),
     "on_first_use": ("Downloads on first use", "İlk kullanımda iner"),
@@ -352,7 +413,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "all_models": ("All models", "Tüm modeller"), "all_purposes": ("Every purpose", "Her amaç"),
     "search_runs": ("Search by name", "Ada göre ara"),
     "purpose_plan": ("Planning", "Planlama"), "purpose_look": ("Looking at results", "Sonuçlara bakma"),
-    "purpose_persona": ("Persona", "Persona"), "purpose_flow": ("Writing a flow", "Akış yazma"),
+    "purpose_persona": ("Persona", "Persona"), "purpose_series": ("Writing a series", "Dizi yazma"),
+    "purpose_flow": ("Writing a flow", "Akış yazma"),
     "purpose_cover": ("Cover", "Kapak"),
     "by_run": ("By process", "Sürece göre"), "by_model": ("By model", "Modele göre"),
     "by_purpose": ("By purpose", "Amaca göre"), "by_request": ("Every request", "Tek tek istekler"),
@@ -475,9 +537,34 @@ TEXT: dict[str, tuple[str, str]] = {
     "rent_wrong_key": ("This key does not work. Ask the owner of the computer for a new one.",
                        "Bu anahtar çalışmıyor. Bilgisayarın sahibinden yenisini iste."),
     # Learning from finished work
+    "close": ("Close", "Kapat"),
+    "swap": ("Change the model", "Modeli değiştir"),
+    "redo": ("Your change", "Senin değişikliğin"),
+    "swap_now": ("{} (used here)", "{} (burada kullanıldı)"),
+    "swap_more": ("Find more on Hugging Face", "Hugging Face'te başka model bul"),
+    "swap_ready": ("Changed: {}", "Değişti: {}"),
+    "swap_hint": ("Only these steps and the ones that build on them run again. The other results are kept.",
+                  "Yalnızca bu adımlar ve onlara bağlı olanlar yeniden çalışır. Diğer sonuçlar korunur."),
+    "swap_remember": ("Remember and use from now on", "Aklında tut, bundan sonra bunu kullan"),
+    "swap_go": ("Run with the new model", "Yeni modelle çalıştır"),
+    "swap_kept": ("From now on: {}", "Bundan sonra kullanılacak: {}"),
+    "say_redo": ("Runs again with: {}", "Yeniden çalıştırılıyor: {}"),
     "learned": ("Known plan", "Bilinen plan"),
     "say_learned": ("Did this before, uses the plan that worked",
                     "Bunu daha önce yaptım, işe yarayan planı kullanıyorum"),
+    "hub_account": ("Hugging Face account", "Hugging Face hesabı"),
+    "hub_note": ("Optional. With a free token, Hugging Face lets you download more, and the note about "
+                 "\"unauthenticated requests\" goes away. Create one of the type Read. It is kept in the keychain of "
+                 "this computer and used only for downloads.",
+                 "İsteğe bağlı. Ücretsiz bir token ile Hugging Face daha çok indirmene izin verir ve "
+                 "\"unauthenticated requests\" uyarısı kaybolur. Read türünde bir tane oluştur. Bu bilgisayarın "
+                 "anahtar kasasında saklanır ve yalnızca indirmelerde kullanılır."),
+    "hub_get": ("Get a token", "Token al"), "hub_paste": ("hf_…", "hf_…"), "hub_remove": ("Remove", "Kaldır"),
+    "hub_none": ("No token. Downloads work without one.", "Token yok. İndirmeler onsuz da çalışır."),
+    "hub_saved": ("A token is saved.", "Token kayıtlı."), "hub_checking": ("Checking…", "Denetleniyor…"),
+    "hub_works": ("Saved. The token belongs to {}.", "Kaydedildi. Token {} hesabına ait."),
+    "hub_refused": ("Hugging Face does not accept this token. It was not saved.",
+                    "Hugging Face bu tokenı kabul etmedi. Kaydedilmedi."),
     "experience": ("Experience", "Deneyim"),
     "experience_note": (
         "The app remembers on this computer which plan worked for a request and what helped when a model failed. The "
@@ -640,6 +727,20 @@ TEXT: dict[str, tuple[str, str]] = {
     "notify": ("Send a system notification when a process ends", "Süreç bitince sistem bildirimi gönder"),
     "notify_test": ("Try it", "Dene"), "notify_sample": ("This is how it looks.", "Bildirimler böyle görünecek."),
     # All of Hugging Face
+    "models_pick": ("Models: {}", "Modeller: {}"),
+    "models_auto": ("decided on the spot", "anlık karar"),
+    "models_auto_long": ("Let the smart model decide on the spot", "Akıllı model anlık karar versin"),
+    "models_tip": ("Left like this, the smart model picks the best models for each request. Click to pick your own.",
+                   "Böyle kalırsa akıllı model her istek için en uygun modelleri seçer. Kendin seçmek için tıkla."),
+    "models_drop": ("Back to deciding on the spot", "Anlık karara dön"),
+    "models_wait": ("The list of models is still loading", "Model listesi henüz yükleniyor"),
+    "models_image": ("Pictures", "Görsel"), "models_video": ("Video", "Video"),
+    "models_audio": ("Voice and music", "Ses ve müzik"), "models_model3d": ("3D", "3D"),
+    "models_data": ("Understanding and text", "Anlama ve metin"),
+    "language_code": ("en", "tr"),
+    "hub_any_language": ("All languages", "Bütün diller"),
+    "hub_language_tip": ("Only models whose authors say that they know this language. Many picture models name none.",
+                         "Yalnızca yapımcısının bu dili bildiğini yazdığı modeller. Çoğu resim modelinde dil yazmaz."),
     "hub": ("Hugging Face", "Hugging Face"),
     "hub_intro": ("Search every public model. A model may use {:.1f} GB of memory on this computer; the estimate comes "
                   "from its number of parameters and is measured exactly before the first use.",

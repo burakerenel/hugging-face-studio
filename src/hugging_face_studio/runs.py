@@ -21,6 +21,7 @@ from . import (
     pipelines,
     planner,
     providers,
+    redo,
     runner,
     timing,
     usage,
@@ -79,6 +80,7 @@ class Run:
     knowledge: str = ""  # id of the knowledge base in use
     steps: list[str] = field(default_factory=list)  # tasks of the flow it was started from
     flow: list[dict] = field(default_factory=list)  # the same with models, when it was started from a favorite
+    models: dict[str, str] = field(default_factory=dict)  # job -> model the user picked for this request
     target: str = ""  # computer picked for the whole request: id of a helper, or peers.HERE
     answer: str = ""
     error: str = ""
@@ -171,10 +173,16 @@ def delete(run: Run) -> None:
 
 
 def create(request: str, attachments: list[Path], speed: str, model: str, base: str = "",
-           steps: tuple[str, ...] = (), flow: tuple[dict, ...] = (), target: str = "") -> Run:
+           steps: tuple[str, ...] = (), flow: tuple[dict, ...] = (), target: str = "",
+           models: dict[str, str] | None = None) -> Run:
     slug = re.sub(r"[^a-z0-9]+", "-", request.lower()).strip("-")[:32]
     run = Run(f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}".rstrip("-"), request, request[:70], created=time.time(),
-              speed=speed, model=model, knowledge=base, steps=list(steps), flow=list(flow), target=target)
+              speed=speed, model=model, knowledge=base, steps=list(steps), flow=list(flow), target=target,
+              models=dict(models or {}))
+    name, number = run.id, 1
+    while run.folder.exists():  # the same request twice within a second
+        number += 1
+        run.id = f"{name}-{number}"
     run.folder.mkdir(parents=True)
     for i, source in enumerate(attachments, 1):
         path = run.folder / f"file{i}{source.suffix.lower()}"
@@ -203,6 +211,7 @@ class Director:
         self._ask = ask  # show who does what, and wait for approve(), before the first steps start
         self.draft: dict | None = None  # what is shown meanwhile, see propose()
         self._drafted: tuple = ()
+        self._order: list[str] = []  # boxes of a run that is repeated
         self._approved, self._picks = threading.Event(), {}
         self._saving = threading.Lock()
         self._extra: list[runner.Fetcher] = []  # downloads for steps that came back from a lost helper
@@ -328,13 +337,15 @@ class Director:
         del self.run_.log[:-1500]
 
     def direct(self, provider: Provider | None, hw: Hardware, candidates: list[Candidate], check_result: bool,
-               show: bool, given: Plan | None = None, learned: Plan | None = None) -> Run:
+               show: bool, given: Plan | None = None, learned: Plan | None = None,
+               again: redo.Redo | None = None) -> Run:
         """`given` is a finished plan, for instance from Claude; then no smart model is asked. `learned` is one that
-        worked for the same request before; the smart model is asked only when it fails this time."""
+        worked for the same request before; the smart model is asked only when it fails this time. `again` repeats a
+        run with other models."""
         run = self.run_
         try:
             self._say("request", run.request, run.by)
-            self._direct(provider, hw, candidates, check_result, show, given, learned)
+            self._direct(provider, hw, candidates, check_result, show, given, learned, again)
             if run.empty_handed:  # the smart model may have explained it, but nothing was made
                 self._finish("failed", next((n.error for n in reversed(run.nodes) if n.error), ""))
             else:
@@ -390,7 +401,8 @@ class Director:
 
         return listen
 
-    def _direct(self, provider, hw, candidates, check_result, show, given=None, learned=None) -> None:
+    def _direct(self, provider, hw, candidates, check_result, show, given=None, learned=None,
+                again=None) -> None:
         run, people = self.run_, personas.load_all()
         files = []
         for item in run.files:
@@ -423,6 +435,11 @@ class Director:
             self._given(given, candidates, files, people, hw)
             return
         history, failure = [], ""
+        if again:
+            self._given(again.plan, candidates, files, people, hw, again)
+            if not provider or not (again.look or check_result):
+                return
+            history = [again.plan.model_dump()]
         if learned:
             failure = self._again(learned, candidates, files, people, hw)
             if failure is None:
@@ -430,7 +447,7 @@ class Director:
             if failure and not provider:
                 raise StepFailed(failure)
             history = [learned.model_dump()] if failure else []
-        for number in range(MAX_ROUNDS):
+        for number in range(1 if again else 0, MAX_ROUNDS):
             node = Node(f"think{number}", "", run.model, inputs=[n.id for n in run.nodes if n.output], estimate=25,
                         state="thinking", started=time.time())
             run.nodes.append(node)
@@ -499,14 +516,25 @@ class Director:
         run.answer = plan.answer
         return None
 
-    def _given(self, plan: Plan, candidates, files, people, hw) -> None:
-        """Run a plan that somebody else made."""
+    def _given(self, plan: Plan, candidates, files, people, hw, again: redo.Redo | None = None) -> None:
+        """Run a plan that somebody else made, or what has to be done again of an earlier one."""
         run = self.run_
-        node = Node("think0", "", run.by or run.model, state="done", started=time.time(), detail=plan.answer)
+        names = ", ".join(dict.fromkeys(again.new)) if again else ""
+        node = Node("think0", tr("redo") if again else "", names or run.by or run.model, state="done",
+                    started=time.time(), detail=plan.answer)
         run.nodes.append(node)
         run.title = plan.title or run.title
-        self._plan(plan, node.id)
-        chosen = planner.check(plan, candidates, {f.step_id: f.kind for f in files}, people)
+        if again:
+            self._say("redo", names)
+            for old in redo.bring(again, run.folder):
+                old.inputs = [node.id, *old.step["inputs"]]
+                run.nodes.append(old)
+            self._order = [node.id, *(s.id for s in plan.steps)]
+            plan = plan.model_copy(update={"steps": [s for s in plan.steps if s.id not in {n.id for n in run.nodes}]})
+        else:
+            self._plan(plan, node.id)
+        known = {o.step_id: o.kind for o in [*files, *run.outputs]}
+        chosen = planner.check(plan, candidates, known, people) if plan.steps else {}
         if failure := self._steps(plan.steps, chosen, files, people, hw, node.id):
             raise StepFailed(failure)
         run.answer = plan.answer
@@ -517,6 +545,9 @@ class Director:
         self._chosen |= chosen
         for step in steps:
             run.nodes.append(self._node(step, chosen.get(step.id), hw, parent))
+        if self._order:  # what is made again goes back to its place among the results that were kept
+            place = {name: i for i, name in enumerate(self._order)}
+            run.nodes.sort(key=lambda n: place.get(n.id, len(place)))
         self._changed()
         helpers = self._arms = self._helpers() if chosen else []
         wanted = peers.wishes(steps, chosen, helpers, run.target) if helpers else {}
