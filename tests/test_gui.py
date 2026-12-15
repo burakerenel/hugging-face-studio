@@ -238,6 +238,21 @@ def test_a_long_pipeline_shrinks_to_fit_and_can_be_zoomed(window):
     QApplication.processEvents()
     win.runs_page.update_run()  # news from the run must not undo the chosen size
     assert board.graph.scale == 1.5 and board.horizontalScrollBar().maximum() > 0
+    # Hold a place, on a box too, and drag: the view follows the hand.
+    bar = board.horizontalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    before = bar.value()
+    window_ = board.graph.window().windowHandle()
+    shown = board.graph.visibleRegion().boundingRect()
+    middle = next(board.graph.mapTo(board.viewport(), (b.center() * board.graph.scale))
+                  for b in board.graph.boxes.values()
+                  if shown.adjusted(110, 0, -110, 0).contains(b.center() * board.graph.scale))  # starts on a box
+    spot = lambda x: board.viewport().mapTo(board.graph.window(), QPoint(x, middle.y()))  # noqa: E731
+    QTest.mousePress(window_, Qt.MouseButton.LeftButton, pos=spot(middle.x()))
+    QTest.mouseMove(window_, spot(middle.x() - 50))
+    QTest.mouseMove(window_, spot(middle.x() - 100))
+    QTest.mouseRelease(window_, Qt.MouseButton.LeftButton, pos=spot(middle.x() - 100))
+    assert bar.value() == before + 100 and board.grip is None
     win.show_run(wide_run(2))
     assert board.graph.scale == 1
 
@@ -265,3 +280,16 @@ def test_models_are_decided_on_the_spot_unless_the_user_picks_one(window, monkey
     monkeypatch.setattr(win, "launch", lambda *a, **k: asked.append(k["models"]) or True)
     win.create_page.start()
     assert asked == [{"text-to-image": "org/c"}] and picker.picked == {}  # the next request starts empty again
+
+
+def test_models_page_filters_by_what_models_make(window):
+    page = window().models_page
+    image = Candidate("a/picture", "text-to-image", "StableDiffusionPipeline", 1, "mit", 1, {}, [], mode="full")
+    speech = Candidate("a/voice", "text-to-speech", "chatterbox", 1, "mit", 1, {}, [], mode="full")
+    heard = Candidate("a/ear", "speech-recognition", "whisper", 1, "mit", 1, {}, [], mode="full")
+    page.window_.candidates = [image, speech, heard]
+    page.found([image, speech, heard])
+    page.kinds.buttons["audio"].click()  # what makes sound and what listens to it
+    assert [page.table.isRowHidden(i) for i in range(3)] == [True, False, False]
+    page.kinds.buttons[""].click()
+    assert not page.table.isRowHidden(0)

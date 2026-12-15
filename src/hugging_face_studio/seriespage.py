@@ -1,5 +1,6 @@
 """The Series Builder: write a story in episodes and make videos that go on where the last one ended."""
 
+import time
 from dataclasses import asdict
 
 from PySide6.QtCore import QSize, Qt, QTimer
@@ -11,13 +12,15 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QSplitter,
     QStackedWidget,
     QWidget,
 )
 
-from . import knowledge, media, planner, series, theme, usage
+from . import knowledge, media, planner, series, theme, timing, usage
 from .i18n import tr
+from .live import fade_from
 from .providers import connect
 from .schema import SeriesDraft
 from .widgets import (
@@ -56,6 +59,11 @@ class SeriesPage(Page):
         self.series: series.Series | None = None
         self.later = QTimer(self, interval=600, singleShot=True)
         self.later.timeout.connect(self._save)
+        self.bars: dict[int, tuple[QProgressBar, QLabel]] = {}  # episodes being made, kept up to date
+        self.since = 0.0  # when the smart model began to write
+        self.ticker = QTimer(self, interval=1000)
+        self.ticker.timeout.connect(self._tick)
+        self.ticker.start()
         self.views = QStackedWidget()
         self.views.addWidget(self._overview())
         self.views.addWidget(self._detail())
@@ -83,11 +91,13 @@ class SeriesPage(Page):
         self.write = button(tr("series_write"), "create", "primary", color="white")
         self.write.clicked.connect(self._write)
         self.message = label(name="muted")
+        self.writing = QProgressBar(textVisible=False, minimum=0, maximum=0)
+        self.writing.hide()
         form = Card(column(
             self.idea,
             row(label(tr("series_count"), "muted", wrap=False), self.count,
                 label(tr("series_length"), "muted", wrap=False), self.length, self.shape, 1, self.write),
-            self.message, spacing=12, margins=(16, 16, 16, 12)))
+            self.writing, self.message, spacing=12, margins=(16, 16, 16, 12)))
         self.none = label(tr("series_none"), "muted")
         self.grid = Grid(250, 190)
         body = QWidget()
@@ -97,6 +107,13 @@ class SeriesPage(Page):
         return scroll(body)
 
     def reload(self) -> None:
+        self.setUpdatesEnabled(False)  # build the page whole before it is drawn, so nothing jumps
+        try:
+            self._reload()
+        finally:
+            self.setUpdatesEnabled(True)
+
+    def _reload(self) -> None:
         if self.series:
             self._show()
             return
@@ -121,10 +138,7 @@ class SeriesPage(Page):
             return
         connection, model = window.smart_model()
         base = knowledge.load(window.settings.knowledge)
-        self.write.setEnabled(False)
-        self.more.setEnabled(False)
-        for note in (self.message, self.note):
-            note.setText(tr("series_writing"))
+        self._writing(True)
 
         def work() -> SeriesDraft:
             usage.context.set({"purpose": "series", "title": idea[:60]})
@@ -132,14 +146,45 @@ class SeriesPage(Page):
                                         base.for_model() if base else None)
 
         def end(draft, text: str = "") -> None:
-            self.write.setEnabled(True)
-            self.more.setEnabled(True)
+            self._writing(False)
             for note in (self.message, self.note):
                 note.setText(text)
             if draft:
                 done(draft)
 
         background(self, work, end, lambda error: end(None, str(error)))
+
+    def _writing(self, on: bool) -> None:
+        """While the smart model writes: a moving bar, the seconds so far, and nothing to press twice."""
+        self.since = time.time() if on else 0.0
+        for widget in (self.write, self.more, self.idea, self.count, self.length, self.shape):
+            widget.setEnabled(not on)
+        for bar in (self.writing, self.more_bar):
+            bar.setVisible(on)
+        if not on and self.series:
+            self.more.setEnabled(len(self.series.episodes) < series.MAX_EPISODES)
+        self._tick()
+
+    def _tick(self) -> None:
+        if self.since:
+            text = f"{tr('series_writing')} {timing.human(time.time() - self.since)}"
+            for note in (self.message, self.note):
+                note.setText(text)
+        if not self.isVisible() or not self.series:
+            return
+        window = self.window_
+        for number, (bar, about) in self.bars.items():
+            episode = self.series.episodes[number] if number < len(self.series.episodes) else None
+            run = window.active if episode and window.active and window.active.id == episode.run else None
+            if not run:
+                continue
+            total = run.elapsed + run.remaining
+            known = len(run.nodes) > 1 and total > 0
+            bar.setRange(0, 100 if known else 0)
+            bar.setValue(round(100 * run.elapsed / total) if known else 0)
+            asks = window.director and window.director.run_ is run and window.director.draft
+            about.setText(tr("state_asks") if asks else " · ".join(
+                [tr("state_running"), *([tr("left", timing.human(run.remaining))] if known else [])]))
 
     def _write(self) -> None:
         idea = self.idea.toPlainText().strip()
@@ -176,10 +221,12 @@ class SeriesPage(Page):
         self.more.clicked.connect(self._more)
         self.drop = button(tr("series_drop"), "trash", "ghost")
         self.drop.clicked.connect(self._drop)
+        self.more_bar = QProgressBar(textVisible=False, minimum=0, maximum=0)
+        self.more_bar.hide()
         self.cards = column(spacing=10)
         left = QWidget()
         left.setLayout(column(label(tr("series_cast"), "muted"), self.cast, label(tr("series_look"), "muted"),
-                              self.look, self.cards, row(self.more, self.drop, 1), 1, spacing=10,
+                              self.look, self.cards, row(self.more, self.drop, 1), self.more_bar, 1, spacing=10,
                               margins=(0, 0, 10, 0)))
         self.result = ResultView()
         self.result.said.connect(self.window_.notify)
@@ -199,7 +246,14 @@ class SeriesPage(Page):
                               (split, 1), spacing=12, margins=MARGINS))
         return page
 
+    def _fade(self) -> None:
+        """Let the list and one series dissolve into each other instead of jumping."""
+        if self.isVisible():
+            fade_from(self.views.grab(), self.views, self.views.rect())  # stays above the page that comes next
+
     def open(self, id: str) -> None:
+        if self.views.currentIndex() == 0:
+            self._fade()
         self.series = None  # so that filling the boxes is not taken for typing
         item = series.load(id)
         if not item:
@@ -211,9 +265,10 @@ class SeriesPage(Page):
         self.note.clear()
         self.result.clear()
         self.series = item
-        self._show()
+        self.reload()
 
     def close_series(self) -> None:
+        self._fade()
         self._save()
         self.result.clear()
         self.series = None
@@ -235,8 +290,8 @@ class SeriesPage(Page):
 
     def _show(self) -> None:
         item, window = self.series, self.window_
-        self.views.setCurrentIndex(1)
         clear(self.cards)
+        self.bars.clear()
         total = len(item.episodes)
         ready = sum(map(item.ready, range(total)))
         busy = any(map(self._busy, range(total)))
@@ -247,10 +302,12 @@ class SeriesPage(Page):
         self.all.setText(tr("series_pause" if going else "series_rest" if ready else "series_all"))
         self.all.setEnabled(going or (ready < total and not busy))
         self.join.setEnabled(ready > 1)
-        self.more.setEnabled(total < series.MAX_EPISODES)
+        self.more.setEnabled(total < series.MAX_EPISODES and not self.since)
         self.drop.setEnabled(total > 1 and not self._busy(total - 1))
         for number in range(total):
             self.cards.addWidget(self._card(number))
+        self.views.setCurrentIndex(1)
+        self._tick()
 
     def _card(self, number: int) -> Card:
         item, episode = self.series, self.series.episodes[number]
@@ -283,9 +340,13 @@ class SeriesPage(Page):
         size = QSize(70, 124) if item.tall else QSize(124, 70)
         about = plain(note, "small")
         about.setVisible(bool(note))
+        bar = QProgressBar(textVisible=False, minimum=0, maximum=0)
+        bar.setVisible(busy)
+        if busy:
+            self.bars[number] = (bar, about)
         return Card(row(
             column(still(item, number, size), 1),
-            (column(row(label(f"{number + 1}", "h3", wrap=False), (title, 1)), story, about,
+            (column(row(label(f"{number + 1}", "h3", wrap=False), (title, 1)), story, bar, about,
                     row(make, watch, process, 1), spacing=8), 1),
             spacing=14, margins=(14, 14, 14, 12)))
 
@@ -351,7 +412,7 @@ class SeriesPage(Page):
     def make(self, number: int, item: series.Series | None = None) -> bool:
         self._save()
         item = item or self.series
-        run = self.window_.launch(series.request(item, number), series.attachments(item, number))
+        run = self.window_.launch(series.request(item, number), series.attachments(item, number), stay=True)
         if run:
             self.adopt(item, number, run)
         return bool(run)

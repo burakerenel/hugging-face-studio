@@ -313,12 +313,13 @@ class Segments(QWidget):
     changed = Signal(str)
 
     def __init__(self, options: list[tuple[str, str]], value: str, tips: dict[str, str] | None = None,
-                 style: str = "chip"):
+                 style: str = "chip", icons: dict[str, str] | None = None):
         super().__init__()
         self.buttons = {}
         layout = row(spacing=6)
         for key, text in options:
-            item = button(text, name=style, tip=(tips or {}).get(key, ""))
+            icon = (icons or {}).get(key, "")
+            item = button(text, icon, style, (tips or {}).get(key, ""), theme.KIND.get(icon, ""))
             item.setCheckable(True)
             item.setAutoExclusive(True)
             item.setChecked(key == value)
@@ -947,7 +948,7 @@ class Board(QScrollArea):
 
     def __init__(self, graph: Pipeline):
         super().__init__(widgetResizable=True)
-        self.graph, self.auto, self.grip = graph, True, None
+        self.graph, self.auto, self.grip, self.dragging = graph, True, None, False
         self.setWidget(graph)
         self.knobs = QWidget(self)
         self.knobs.setObjectName("zoom")
@@ -1025,17 +1026,26 @@ class Board(QScrollArea):
                 self.zoom(self.graph.scale * (1.2 if event.text() == "+" else 1 / 1.2))
             return True
         # Hold an empty place and drag to move around.
-        if kind == QEvent.Type.MouseButtonPress and not self.graph.box_at(event):
+        # Hold anywhere, on a box too, and drag to move around; a press that does not move still picks the box.
+        if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
             self.grip = (event.globalPosition(), self.horizontalScrollBar().value(), self.verticalScrollBar().value())
-            self.graph.setCursor(Qt.CursorShape.ClosedHandCursor)
-        elif kind == QEvent.Type.MouseMove and self.grip:
+            self.dragging = False
+        elif kind == QEvent.Type.MouseMove and self.grip and event.buttons() & Qt.MouseButton.LeftButton:
             start, x, y = self.grip
             moved = event.globalPosition() - start
-            self.horizontalScrollBar().setValue(round(x - moved.x()))
-            self.verticalScrollBar().setValue(round(y - moved.y()))
-            return True
-        elif kind == QEvent.Type.MouseButtonRelease:
+            if not self.dragging and moved.manhattanLength() > QApplication.styleHints().startDragDistance():
+                self.dragging = True
+                self.graph.setCursor(Qt.CursorShape.ClosedHandCursor)
+            if self.dragging:
+                self.horizontalScrollBar().setValue(round(x - moved.x()))
+                self.verticalScrollBar().setValue(round(y - moved.y()))
+                return True
+        elif kind == QEvent.Type.MouseButtonRelease and self.grip:
             self.grip = None
+            if self.dragging:
+                self.dragging = False
+                self.graph.unsetCursor()
+                return True
         return super().eventFilter(watched, event)
 
 

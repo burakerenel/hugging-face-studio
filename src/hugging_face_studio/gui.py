@@ -91,7 +91,7 @@ from .preferences import SettingsPage, StoragePage
 from .preview import PlanPreview
 from .providers import PROVIDERS, MissingCredentials, UsageLimit, connect
 from .recipes import RECIPES, Recipe
-from .schema import KINDS, MODEL_TASKS, Candidate, Output, Plan
+from .schema import KINDS, MODEL_TASKS, TASKS, Candidate, Output, Plan
 from .seriespage import SeriesPage
 from .settings import Settings, get_key
 from .widgets import (
@@ -1186,6 +1186,19 @@ class Choice(QComboBox):
         event.ignore()
 
 
+KIND_FILTERS = ("", "image", "video", "audio", "model3d", "data")
+
+
+def touches(task: str) -> set[str]:
+    """The filters of the Models page a task belongs to: what it makes and what it works on, so that recognizing
+    speech is found under sound and describing a picture under pictures."""
+    info = TASKS.get(task)
+    if not info:
+        return {"data"}
+    kinds = {info.output, *(k.rstrip("+?") for i in info.inputs for k in i.split("|"))}
+    return {k if k in KIND_FILTERS else "data" for k in kinds if k != "text"} or {"data"}
+
+
 class ModelsPage(Page):
     def __init__(self, window: "Window"):
         super().__init__(window)
@@ -1200,6 +1213,10 @@ class ModelsPage(Page):
         self.table.cellDoubleClicked.connect(self.open_model)
         self.view = Segments([("standard", tr("standard_models")), ("all", tr("every_model"))], "standard")
         self.view.changed.connect(self._view)
+        self.kind = ""  # only models that make this, as in KIND_FILTERS
+        self.kinds = Segments([(k, tr(f"kind_filter_{k or 'all'}")) for k in KIND_FILTERS], "",
+                              icons={k: k for k in KIND_FILTERS if k})
+        self.kinds.changed.connect(self._kind)
         self.reset = button(tr("standard_reset"), "again", "ghost")
         self.reset.clicked.connect(self._reset)
         self.standards = table(tr("col_task"), tr("col_standard"), tr("col_memory"), tr("col_download"),
@@ -1211,7 +1228,7 @@ class ModelsPage(Page):
                 self.button, (self.info, 1)))
         self.setLayout(column(
             label(tr("models"), "h1"), label(tr("standard_intro"), "muted"), row(self.view, 1, self.reset),
-            self.filter, (self.standards, 1), (self.table, 1), spacing=14, margins=MARGINS,
+            row(self.kinds, 1), self.filter, (self.standards, 1), (self.table, 1), spacing=14, margins=MARGINS,
         ))
         self._view("standard")
 
@@ -1220,6 +1237,16 @@ class ModelsPage(Page):
             widget.setVisible(name == "standard")
         for widget in (self.table, self.filter):
             widget.setVisible(name == "all")
+
+    def _kind(self, kind: str) -> None:
+        self.kind = kind
+        self._hide_others()
+
+    def _hide_others(self) -> None:
+        """Show only the rows whose models make the chosen kind of thing."""
+        for grid, models in ((self.standards, self.window_.standard), (self.table, self.window_.candidates)):
+            for line, c in enumerate(models[:grid.rowCount()]):
+                grid.setRowHidden(line, bool(self.kind) and self.kind not in touches(c.task))
 
     def _reset(self) -> None:
         self.window_.settings.standards = {}
@@ -1263,6 +1290,7 @@ class ModelsPage(Page):
                     item.setForeground(QColor(theme.GREEN))
                 self.standards.setItem(line, place, item)
             self.standards.setCellWidget(line, 1, choice)
+        self._hide_others()
 
     @staticmethod
     def _spin(value: float) -> QDoubleSpinBox:
@@ -1328,6 +1356,7 @@ class ModelsPage(Page):
                     item.setIcon(QIcon(logo(c.owner, 20)))
                     item.setToolTip(tr("trusted_by", brands.name(c.owner)))
                 self.table.setItem(line, place, item)
+        self._hide_others()
         self._changed()
 
     def open_model(self, line: int, _column: int) -> None:
@@ -1416,6 +1445,7 @@ class Window(QMainWindow):
         self.redos: dict[str, redo.Redo] = {}  # runs that repeat an earlier one with other models
         self.episodes: dict[str, tuple[str, int, str]] = {}  # runs that make an episode of a series
         self.marathon: set[str] = set()  # series whose next episode starts when one is done
+        self.staying: set[str] = set()  # runs started from a page that shows their progress itself
         self.plans: dict[str, Plan] = {}  # finished plans from elsewhere, for runs that still wait
         self.bridge: Bridge | None = None  # open while Claude may use the app
         self.open_bridge(settings.mcp)
@@ -1807,9 +1837,9 @@ class Window(QMainWindow):
     def launch(self, request: str, files: list[Path], speed: str = "", base: str | None = None,
                steps: tuple[str, ...] = (), plan: Plan | None = None, by: str = "", flow: tuple[dict, ...] = (),
                target: str = "", again: redo.Redo | None = None,
-               models: dict[str, str] | None = None) -> runs.Run | None:
+               models: dict[str, str] | None = None, stay: bool = False) -> runs.Run | None:
         """Queue a request. With `plan` the smart model is not asked; `by` names a sender outside the app. `again` is
-        an earlier run with other models."""
+        an earlier run with other models. With `stay` the window does not move to the run when it starts."""
         if problem := hardware.runtime_problem(self.hw):
             if not by:  # somebody who is not in front of the screen would wait for ever
                 QMessageBox.warning(self, "Hugging Face Studio", tr(f"runtime_{problem}"))
@@ -1825,6 +1855,8 @@ class Window(QMainWindow):
             self.plans[run.id] = plan
         if again:
             self.redos[run.id] = again
+        if stay:
+            self.staying.add(run.id)
         self.runs.insert(0, run)
         self.queue.append(run)
         if self.busy:
@@ -1867,8 +1899,12 @@ class Window(QMainWindow):
         job.event.connect(lambda *_: self.runs_page.update_run() if self.runs_page.run is run else None)
         job.succeeded.connect(lambda _: self._ended(None))
         job.failed.connect(self._ended)
-        self.go("runs")
-        self.runs_page.open(run)
+        if run.id in self.staying:
+            self.staying.discard(run.id)
+            self.runs_page.reload()
+        else:
+            self.go("runs")
+            self.runs_page.open(run)
         job.start()
         self._status()
 
