@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import datasets, hub, paths, pipelines, timing
 from .schema import TASKS, Candidate, Download, Output, Step
+from .settings import hub_token
 from .worker import EVENT
 
 Events = Callable[[str, dict], None]
@@ -36,19 +37,21 @@ def environment() -> dict[str, str]:
         "HF_HUB_DISABLE_PROGRESS_BARS": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "TQDM_DISABLE": "1",
         "DIFFUSERS_GGUF_CUDA_KERNELS": "false",  # they would be code downloaded from the Hub
     }
-    # The local process has no use for the smart model's credentials.
-    private = ("ANTHROPIC_", "OPENAI_", "GEMINI_", "GOOGLE_API_KEY", "OPENROUTER_")
+    # The local process has no use for the smart model's credentials, and only downloads use the Hugging Face token.
+    private = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "ANTHROPIC_", "OPENAI_", "GEMINI_", "GOOGLE_API_KEY",
+               "OPENROUTER_")
     return {k: v for k, v in env.items() if not k.startswith(private)}
 
 
 class Process:
-    def __init__(self, *args: str):
+    def __init__(self, *args: str, token: str = ""):
         flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
         self.key = ""
         self.popen = subprocess.Popen(
             [sys.executable, "-m", "hugging_face_studio.worker", *args],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace", env=environment(), **flags,
+            text=True, encoding="utf-8", errors="replace",
+            env=environment() | ({"HF_TOKEN": token} if token else {}), **flags,
         )
 
     @property
@@ -132,7 +135,7 @@ class Fetcher:
         self.on_event = on_event
         file = folder / f"downloads-{int(time.time())}.json"
         file.write_text(json.dumps([asdict(d) for d in unique.values()]), encoding="utf-8")
-        self.process = Process("--fetch", str(file)) if unique else None
+        self.process = Process("--fetch", str(file), token=hub_token()) if unique else None
         if self.process:
             threading.Thread(target=self._read, daemon=True).start()
 

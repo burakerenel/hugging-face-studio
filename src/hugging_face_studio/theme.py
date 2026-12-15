@@ -65,6 +65,8 @@ QLabel#toast {{ color: {TEXT}; background: {RAISED}; border: 1px solid {HOVER}; 
 QLabel#frame {{ background: {SIDE}; border-radius: 8px; }}
 QWidget#side {{ background: {SIDE}; border-right: 1px solid {LINE}; }}
 QWidget#foot {{ background: {SIDE}; border-top: 1px solid {LINE}; }}
+QWidget#zoom {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 9px; }}
+QWidget#zoom QPushButton {{ padding: 5px 7px; }}
 QScrollArea#board, QWidget#board {{ background: {SIDE}; border-radius: 12px; }}
 QPushButton {{ background: {RAISED}; border: 1px solid {LINE}; border-radius: 9px; padding: 8px 14px; }}
 QPushButton:hover {{ background: {LINE}; }}
@@ -144,6 +146,7 @@ QTableWidget::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT};
 # 24x24 line icons.
 PATHS = {
     "create": "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 16v4M17 18h4",
+    "series": "M3 6h11v9H3zM17 9h4v10H8v-1M7 8.500l4 2-4 2z",
     "runs": "M3 7a3 3 0 1 0 6 0a3 3 0 1 0-6 0M15 17a3 3 0 1 0 6 0a3 3 0 1 0-6 0M9 7h4a3 3 0 0 1 3 3v4.2",
     "personas": "M8 8a4 4 0 1 0 8 0a4 4 0 1 0-8 0M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1",
     "datasets": "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 "
@@ -173,6 +176,7 @@ PATHS = {
              "M20 12h2M4.900 19.100l1.400-1.400M17.700 6.300l1.400-1.400",
     "dark": "M20 14a8.500 8.500 0 1 1-10-10a7 7 0 0 0 10 10z", "auto": "M3 5h18v11H3zM8 20h8M12 16v4",
     "table": "M4 5h16v14H4zM4 10h16M4 14.500h16M10 5v14", "text": "M6 3h9l4 4v14H6zM9 12h7M9 16h7M9 8h3",
+    "swap": "M8 4L4 8l4 4M4 8h16M16 12l4 4-4 4M20 16H4",
     "share": "M12 15V4M8 8l4-4 4 4M5 12v8h14v-8",
     "search": "M10.500 4a6.500 6.500 0 1 0 0 13a6.500 6.500 0 1 0 0-13M15.500 15.500L21 21",
     "star": "M12 3l2.700 5.800 6.300.8-4.600 4.400 1.200 6.300L12 17.200 6.400 20.300l1.200-6.300L3 9.600l6.300-.8z",
@@ -180,7 +184,8 @@ PATHS = {
             "M12 12h.01M8.500 15.500h.01M15.500 15.500h.01",
     "hub": "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18M3 12h18M12 3c2.500 2.500 3.800 5.500 3.800 9s-1.300 6.500-3.800 9"
            "c-2.500-2.500-3.800-5.500-3.800-9S9.500 5.500 12 3z",
-    "close": "M6 6l12 12M18 6L6 18", "plus": "M12 5v14M5 12h14", "check": "M5 12.500l4.500 4.500L19 7.500",
+    "close": "M6 6l12 12M18 6L6 18", "plus": "M12 5v14M5 12h14", "minus": "M5 12h14",
+    "fit": "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5", "check": "M5 12.500l4.500 4.500L19 7.500",
     "warn": "M12 4l9 16H3zM12 10v4M12 17h.01", "clock": "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18M12 7v5l3 2",
 }
 

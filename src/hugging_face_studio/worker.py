@@ -25,11 +25,12 @@ def emit(kind: str, **data) -> None:
 
 
 def fetch(file: Path) -> int:
+    token = os.environ.pop("HF_TOKEN", "")
     for item in json.loads(file.read_text(encoding="utf-8")):
         download = Download(**item)
         try:
             store.ensure(
-                download, lambda done, total, r=download.repo: emit("download", repo=r, done=done, total=total)
+                download, lambda done, total, r=download.repo: emit("download", repo=r, done=done, total=total), token
             )
         except Exception as e:
             traceback.print_exc()

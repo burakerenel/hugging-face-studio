@@ -68,3 +68,20 @@ def test_addresses_outside_hugging_face_are_not_followed(mac):
         atlas.page(mac, url="https://example.com/api/models?cursor=1")
     with pytest.raises(hub.HubError):
         atlas.find("../../x", "", mac)
+
+
+def test_the_language_is_asked_for_together_with_the_other_filters(monkeypatch, mac):
+    asked = []
+
+    class Answer:
+        links = {}
+
+        def json(self):
+            return []
+
+    monkeypatch.setattr(atlas.hub, "_get", lambda url, params=None: asked.append(params) or Answer())
+    atlas.page(mac, tag="text-to-speech", language="tr")
+    atlas.page(mac, tag="text-to-speech")
+    atlas.page(mac, tag=atlas.SD, language="tr")
+    assert asked[0]["filter"] == ["tr", "safetensors"] and asked[1]["filter"] == ["safetensors"]
+    assert asked[2]["filter"][0] == "tr" and asked[2]["filter"][1].startswith("base_model:adapter:")

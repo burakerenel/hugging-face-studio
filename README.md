@@ -112,10 +112,18 @@ Metal. Other machines run on the CPU, which is slow.
 - **Create**: type what you want or dictate it, attach files, pick the smart model and a knowledge base. Dictation is the
   one built into macOS or Windows. Under the text you can pick a flow to follow and the computer that does the work.
   Finished work becomes a **favorite**: the same tasks with the same models, for something new.
+  **Models** is empty at first: the smart model picks one for each job on the spot. Pick one yourself and that job uses
+  only yours. Name a model in the request ("use suno/bark") and the smart model tries to use it; if this app cannot run
+  it, it says so and makes nothing.
+- **Series**: write an idea, get a story in episodes, and make them one by one or all in a row. The characters and the
+  look stay the same, and every episode opens with the last frame of the one before it. Join them into one video.
+- **Change a model afterwards**: press the arrows on a box of a finished or stopped run, pick another model and run it
+  again. Only that step and what depends on it is made anew, and the choice can be remembered for next time.
 - **Explore**: flows for every Hugging Face task category, with time and download estimates. Write your own in plain
   words; the smart model turns it into steps.
-- **Hugging Face**: search every public model and see what runs on your computer.
-- **Processes**: every run as a live graph. The *Live* tab shows what happens as it happens: a summary of the smart model's
+- **Hugging Face**: search every public model and see what runs on your computer. Filter by task and language.
+- **Processes**: every run as a live graph. Zoom with the buttons, with Ctrl/⌘ and the wheel or by pinching, and drag the
+  empty area to move around; long runs shrink to fit. The *Live* tab shows what happens as it happens: a summary of the smart model's
   thinking, its plan, downloads, results and errors. Click an entry to open it.
 - **Personas**: voices and characters. Only clone voices you have permission for.
 - **Knowledge**: who you are, rules that always apply and reference files. Keep one per company or project.
@@ -245,7 +253,8 @@ deletes them. Automatic cleanup is off until you enable it.
 The smart model you connect receives your request, a hardware summary, the model list, the knowledge base you selected,
 text from attached documents, the columns and first rows of attached tables, labels and transcripts. Small previews of
 pictures and videos are sent too, unless you turn that off in Settings. Full media files and the local models stay on
-your own computers. Keys are kept in the macOS Keychain or Windows Credential Manager.
+your own computers. Keys and the optional Hugging Face token, which only downloads use, are kept in the macOS Keychain
+or Windows Credential Manager.
 
 A connected helper receives the files and prompts of the steps it runs. The owner of a rented computer can read them. While the connection to Claude is on, Claude can
 read results, see small previews unless you turned those off, and use files you name.
@@ -274,6 +283,8 @@ with real accounts. The interface is in English and Turkish.
 | File | Role |
 |---|---|
 | `hub.py`, `brands.py` | Finds and measures models; known publishers |
+| `series.py`, `seriespage.py` | Series: episodes that go on where the last one ended |
+| `redo.py` | Run an earlier pipeline again with other models |
 | `atlas.py`, `hubpage.py` | Search across all of Hugging Face, and the lucky draw |
 | `pipelines.py`, `engines.py`, `engines_more.py`, `engines_open.py` | How each model family runs. Add new ones here |
 | `tools.py`, `labs.py` | Built-in tools: video, sound, tables, graphs, learning |

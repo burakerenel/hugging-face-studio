@@ -8,9 +8,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 from test_store import install
 
-from hugging_face_studio import auth, gui, i18n, notify, store
+from hugging_face_studio import auth, gui, hub, i18n, notify, runs, store
 from hugging_face_studio.providers import ChatGPTPlan, Gemini
 from hugging_face_studio.recipes import RECIPES
+from hugging_face_studio.schema import Candidate
 from hugging_face_studio.settings import Settings, get_key
 
 
@@ -207,3 +208,60 @@ def test_the_microphone_uses_the_dictation_of_the_system(window, monkeypatch, sy
         QApplication.instance().processEvents()
     monkeypatch.undo()
     assert calls == ["system" if own else "model"]
+
+
+def wide_run(steps=9):
+    run = runs.create("long", [], "fast", "")
+    run.nodes = [runs.Node(f"s{i}", f"Step {i}", inputs=[f"s{i - 1}"] if i else [], state="done") for i in range(steps)]
+    run.state = "done"
+    return run
+
+
+def test_a_long_pipeline_shrinks_to_fit_and_can_be_zoomed(window):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+
+    win = window()
+    win.show()
+    win.show_run(wide_run())
+    QApplication.processEvents()
+    board = win.runs_page.graph_area
+    assert board.READABLE <= board.graph.scale < 1
+    board.fit()
+    QApplication.processEvents()
+    assert board.graph.minimumWidth() <= board.maximumViewportSize().width() + 1
+    # A click finds the right box at every size.
+    box = board.graph.boxes["s8"].center() * board.graph.scale
+    QTest.mouseClick(board.graph, Qt.MouseButton.LeftButton, pos=QPoint(box.x(), box.y()))
+    assert board.graph.current == "s8"
+    board.zoom(1.5)
+    QApplication.processEvents()
+    win.runs_page.update_run()  # news from the run must not undo the chosen size
+    assert board.graph.scale == 1.5 and board.horizontalScrollBar().maximum() > 0
+    win.show_run(wide_run(2))
+    assert board.graph.scale == 1
+
+
+def test_models_are_decided_on_the_spot_unless_the_user_picks_one(window, monkeypatch):
+    def one(name, task="text-to-image", installed=False):
+        return Candidate(name, task, "StableDiffusionPipeline", 1, "mit", 1, {}, [], mode="full", installed=installed)
+
+    found = [one("org/a"), one("org/b", installed=True), one("org/c"), one("org/say", "text-to-speech")]
+    free = hub.choices(found, {}, {})
+    assert {c.model_id for c in free} == {"org/a", "org/b", "org/c", "org/say"}
+    assert hub.choices(found, {"text-to-image": "org/c"}, {})[0].note.startswith("The user prefers")
+    fixed = hub.choices(found, {}, {"text-to-image": "org/c"})
+    assert [c.model_id for c in fixed] == ["org/c", "org/say"]
+
+    win, asked = window(), []
+    win.candidates = found
+    picker = win.create_page.models
+    assert picker.picked == {} and "on the spot" in picker.knob.text()
+    picker.fill()
+    assert len(picker.menu.actions()) > 2
+    picker._pick("text-to-image", "org/c")
+    assert "c" in picker.knob.text() and not picker.drop.isHidden()
+    win.create_page.prompt.setPlainText("a cat")
+    monkeypatch.setattr(win, "launch", lambda *a, **k: asked.append(k["models"]) or True)
+    win.create_page.start()
+    assert asked == [{"text-to-image": "org/c"}] and picker.picked == {}  # the next request starts empty again

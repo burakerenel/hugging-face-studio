@@ -131,6 +131,12 @@ SPECS: dict[str, Spec] = {
         hint="Natural speech in 23 languages, Turkish included; clones the persona's voice. Write numbers as words. "
              "Use separate steps and join-audio for a dialogue",
     ),
+    "bark": Spec(
+        {"text-to-speech": "bark"}, "float32", params=("temperature",),
+        hint="Speaks Turkish, English, German, Spanish, French, Italian, Portuguese, Polish, Russian, Hindi, Japanese, "
+             "Korean and Chinese with voices of its own; it cannot use a persona's voice. Short sentences. May contain "
+             "[laughs], [sighs], [clears throat], or song lines between ♪ signs. Write numbers as words",
+    ),
     "birefnet": Spec({"background-removal": "birefnet"}),
     "swin2sr": Spec({"image-upscale": "swin2sr"}),
     "whisper": Spec({"speech-recognition": "whisper"}, "float16"),
@@ -246,6 +252,8 @@ def call_settings(step: Step, candidate: Candidate, speed: str = "balanced") -> 
             "temperature": _clamp(_or(step.temperature, 0.8), 0.1, 1.5),
             "expressiveness": _clamp(_or(step.expressiveness, 0.5), 0.1, 1.5),
         }
+    if candidate.pipeline == "bark":
+        return {"temperature": _clamp(_or(step.temperature, 0.7), 0.3, 1.0)}
     if candidate.pipeline in PLAIN:
         return out
     if candidate.pipeline == "musicgen":

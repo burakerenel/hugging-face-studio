@@ -11,6 +11,7 @@ import psutil
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
+    QCursor,
     QDesktopServices,
     QGuiApplication,
     QIcon,
@@ -67,6 +68,7 @@ from . import (
     pipelines,
     planner,
     recorder,
+    redo,
     runner,
     runs,
     theme,
@@ -79,9 +81,9 @@ from .bridge import Bridge
 from .computers import ComputersPage
 from .console import Console, sentence
 from .explore import TYPICAL, ExplorePage, FlowCard, all_flows, estimate
-from .flowpicker import FlowPicker, PlacePicker
+from .flowpicker import FlowPicker, ModelPicker, PlacePicker, job_name
 from .hubpage import HubPage, LuckyDialog, tag_name
-from .i18n import TEXT, pick, set_language, tr
+from .i18n import pick, set_language, tr
 from .insight import KnowledgePage, SystemPage, UsagePage
 from .live import Backdrop, History, Sampler, Spark, Toast, fade_from, logo
 from .monitor import rate
@@ -89,9 +91,11 @@ from .preferences import SettingsPage, StoragePage
 from .preview import PlanPreview
 from .providers import PROVIDERS, MissingCredentials, UsageLimit, connect
 from .recipes import RECIPES, Recipe
-from .schema import KINDS, Candidate, Output, Plan
+from .schema import KINDS, MODEL_TASKS, Candidate, Output, Plan
+from .seriespage import SeriesPage
 from .settings import Settings, get_key
 from .widgets import (
+    Board,
     Card,
     Ghost,
     Grid,
@@ -115,7 +119,7 @@ from .widgets import (
 
 MARGINS = (30, 24, 30, 20)
 ADVANCED = ("models", "storage", "usage", "system")  # hidden in the simple view
-SECTIONS = (("create", "explore", "hub", "runs"), ("personas", "knowledge", "datasets"),
+SECTIONS = (("create", "explore", "series", "hub", "runs"), ("personas", "knowledge", "datasets"),
             ("models", "storage", "usage", "system", "computers"), ("settings", "help"))
 
 
@@ -132,6 +136,7 @@ class CreatePage(Page):
         self.recorder, self.transcribing = recorder.Recorder(), False
         self.flow = FlowPicker()
         self.place = PlacePicker()
+        self.models = ModelPicker(window)
         settings = window.settings
 
         self.subtitle = label(name="muted")
@@ -166,8 +171,8 @@ class CreatePage(Page):
         for keys in ("Ctrl+Return", "Ctrl+Enter"):
             QShortcut(QKeySequence(keys), self, activated=self.start)
         self.flow.changed.connect(self._flow_picked)
-        hero = Card(column(self.prompt, self.attached, row((self.flow, 1), self.place),
-                           row(attach, self.mic, self.model, self.know, 1, self.speed, self.go),
+        hero = Card(column(self.prompt, self.attached, row((self.flow, 1), self.models, self.know, self.place),
+                           row(attach, self.mic, self.model, 1, self.speed, self.go),
                            margins=(18, 16, 14, 14)), name="hero")
         self.note = label(name="muted")
         self.note.setOpenExternalLinks(True)
@@ -374,8 +379,10 @@ class CreatePage(Page):
         if flow and not self.flow.picked and request != pick(flow.prompt).strip():
             flow = None  # the text of the card was changed into something else
         if self.window_.launch(request, self.files, steps=flow.tasks if flow else (), target=self.place.currentData(),
-                               flow=flow.steps if isinstance(flow, favorites.Favorite) else ()):
+                               flow=flow.steps if isinstance(flow, favorites.Favorite) else (),
+                               models=self.models.picked):
             self.flow.choose(None)
+            self.models.choose({})
             self.prompt.clear()
             self.set_files([])
 
@@ -480,8 +487,17 @@ class RunsPage(Page):
         self.rerun.clicked.connect(self._rerun)
         self.graph = Pipeline()
         self.graph.selected.connect(self.select)
-        graph_area = scroll(self.graph)
-        graph_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.graph.swap.connect(self._offer)
+        self.swaps: dict[str, Candidate] = {}  # step -> model the user wants instead
+        self.changed, self.remember = label(wrap=False), QCheckBox(tr("swap_remember"), checked=True)
+        forget = button(tr("cancel"), name="ghost")
+        forget.clicked.connect(lambda: self._swap({}))
+        go = button(tr("swap_go"), "play", "primary", color="white")
+        go.clicked.connect(self._redo)
+        self.change = Card(row((column(self.changed, label(tr("swap_hint"), "muted"), spacing=2), 1), self.remember,
+                               forget, go, spacing=14, margins=(18, 12, 14, 12)))
+        self.change.hide()
+        graph_area = Board(self.graph)
         graph_area.setObjectName("board")
         self.graph.setObjectName("board")
         self.graph_area = graph_area
@@ -508,7 +524,10 @@ class RunsPage(Page):
         self.move.menu().aboutToShow.connect(self._fill_places)
         self.move.hide()
         about_step = QWidget()
-        about_step.setLayout(column((self.step, 1), row(self.move, 1), spacing=8))
+        self.other = button(tr("swap"), "swap")
+        self.other.clicked.connect(lambda: self._offer(self.chosen))
+        self.other.hide()
+        about_step.setLayout(column((self.step, 1), row(self.move, self.other, 1), spacing=8))
         for widget, name in ((self.console, "live"), (self.answer, "answer"), (about_step, "step")):
             self.tabs.addTab(widget, tr(f"tab_{name}"))
         lower = QSplitter()
@@ -527,7 +546,7 @@ class RunsPage(Page):
         self.plan = PlanPreview(window.settings.preview)
         self.plan.started.connect(self._approve)
         self.plan.stopped.connect(window.stop)
-        detail.setLayout(column(head, self.plan, (split, 1), spacing=14, margins=(20, 16, 24, 18)))
+        detail.setLayout(column(head, self.plan, self.change, (split, 1), spacing=14, margins=(20, 16, 24, 18)))
 
         self.stack = QStackedWidget()
         self.stack.addWidget(overview)
@@ -579,7 +598,10 @@ class RunsPage(Page):
         self.stack.setCurrentIndex(0)
 
     def open(self, run: runs.Run) -> None:
+        if run is not self.run:
+            self.graph_area.auto = True
         self.run, self.chosen, self.shown, self.follow = run, "", "", True
+        self.swaps = {}
         self.result.clear()
         self.actions.hide()
         self.stack.setCurrentIndex(1)
@@ -619,12 +641,12 @@ class RunsPage(Page):
         self.plan.show_draft(director.draft if director else None, director.propose if director else None)
         self.stop.setVisible(run is self.window_.active)
         self.rerun.setVisible(run.state != "running")
-        self.graph.show_run(run)
+        self._show_swaps()
+        self.graph_area.show_run(run)
         active = next((n for n in run.nodes if n.state in runs.ACTIVE and n.started), None)
         if active and self.follow and run.state == "running":
             self.graph.select(active.id)
-            box = self.graph.boxes[active.id]
-            self.graph_area.ensureVisible(box.right(), box.center().y(), 60, 40)
+            self.graph_area.see(active.id)
         message = run.answer or (f"*{run.request}*" if run.state == "running" else "")
         if run.error:
             message = f"**{tr('state_failed')}**\n\n{run.error}\n\n{message}"
@@ -717,15 +739,66 @@ class RunsPage(Page):
             elif node.detail and not node.detail.isdecimal():
                 parts.append(node.detail)
         self.move.setVisible(bool(self.window_.places_for(self.run, name)))
+        self.other.setVisible(name in self.graph.swappable)
         text = "\n\n".join(parts)
         if self.step.property("raw") != text:
             self.step.setProperty("raw", text)
             self.step.setMarkdown(text)
 
+    # --- Other models for a run that has ended ---
+    def _show_swaps(self) -> None:
+        run = self.run
+        ended = run.state != "running" and run not in self.window_.queue
+        self.graph.swappable = {n.id for n in redo.steps_of(run) if n.task in MODEL_TASKS} if ended else set()
+        self.graph.swaps = {k: c.model_id.split("/")[-1] for k, c in self.swaps.items()}
+        self.graph.update()
+        self.changed.setText(tr("swap_ready", ", ".join(dict.fromkeys(self.graph.swaps.values()))))
+        self.change.setVisible(bool(self.swaps))
+        # A drawing style cannot be the standard: it would be in every picture.
+        self.remember.setVisible(not all(map(pipelines.is_style, self.swaps.values())))
+
+    def _swap(self, swaps: dict[str, Candidate]) -> None:
+        self.swaps = swaps
+        self._show_swaps()
+
+    def _offer(self, name: str) -> None:
+        """The models that can do this step, as a menu at the mouse."""
+        menu = self.offer = self._models_for(name)
+        menu.popup(QCursor.pos())
+
+    def _models_for(self, name: str) -> QMenu:
+        node, menu = self.run.node(name), QMenu(self)
+        wanted = self.swaps.get(name)
+        menu.aboutToHide.connect(menu.deleteLater)
+        for c in redo.options(node, self.window_.candidates):
+            used = c.model_id == node.step["model_id"]
+            facts = tr("installed") if c.installed else f"{c.download_gb:.1f} GB"
+            text = f"{tr('swap_now', c.model_id) if used else c.model_id}   ·   {facts}"
+            others = {k: v for k, v in self.swaps.items() if k != name}
+            action = menu.addAction(QIcon(logo(c.owner, 20)), text.replace("&", "&&"),
+                                    lambda new=others if used else others | {name: c}: self._swap(new))
+            if c is wanted or (used and not wanted):
+                menu.setDefaultAction(action)
+        menu.addSeparator()
+        menu.addAction(theme.icon("hub", theme.MUTED), tr("swap_more"), lambda: self.window_.find_models(node.task))
+        return menu
+
+    def _redo(self) -> None:
+        run = self.run
+        again = redo.build(run, self.swaps, self.remember.isChecked())
+        new = self.window_.launch(run.request, [Path(f["path"]) for f in run.files], run.speed, run.knowledge,
+                                  tuple(run.steps), flow=tuple(run.flow), target=run.target, again=again,
+                                  models=run.models)
+        if new:
+            self._swap({})
+            self.window_.pages["series"].repeated(run, new)
+
     def _rerun(self) -> None:
         run = self.run
-        self.window_.launch(run.request, [Path(f["path"]) for f in run.files], run.speed, run.knowledge,
-                            tuple(run.steps), flow=tuple(run.flow), target=run.target)
+        new = self.window_.launch(run.request, [Path(f["path"]) for f in run.files], run.speed, run.knowledge,
+                                  tuple(run.steps), flow=tuple(run.flow), target=run.target, models=run.models)
+        if new:
+            self.window_.pages["series"].repeated(run, new)
 
     def _reuse(self) -> None:
         if path := self.result.path:
@@ -1181,10 +1254,7 @@ class ModelsPage(Page):
             choice.setToolTip(c.note)
             choice.activated.connect(lambda _, n=name, w=choice: self._choose(n, w.currentData()))
             seconds, measured = timing.estimate(c.task, c.model_id, TYPICAL.get(c.task, 1), window.hw.backend)
-            category = categories.of_tasks([c.task])[0]
-            own = "job_" + name.split(":")[-1]  # a clearer name where two jobs share a category
-            title = tr(own) if own in TEXT else pick((category, categories.NAMES[category]))
-            cells = (title, "", f"{c.peak_gb:.1f} GB", f"{c.download_gb:.1f} GB",
+            cells = (job_name(name, c.task), "", f"{c.peak_gb:.1f} GB", f"{c.download_gb:.1f} GB",
                      ("" if measured else "~") + timing.human(seconds),
                      tr("installed") if c.installed else tr("on_first_use"))
             for place, text in enumerate(cells):
@@ -1343,6 +1413,9 @@ class Window(QMainWindow):
         self.file_arrived.connect(self._file_arrived)
         if settings.share_computer:
             self.share(True)
+        self.redos: dict[str, redo.Redo] = {}  # runs that repeat an earlier one with other models
+        self.episodes: dict[str, tuple[str, int, str]] = {}  # runs that make an episode of a series
+        self.marathon: set[str] = set()  # series whose next episode starts when one is done
         self.plans: dict[str, Plan] = {}  # finished plans from elsewhere, for runs that still wait
         self.bridge: Bridge | None = None  # open while Claude may use the app
         self.open_bridge(settings.mcp)
@@ -1367,7 +1440,7 @@ class Window(QMainWindow):
         self.settings_page = SettingsPage(self)
         self.pages = {
             "create": self.create_page, "explore": self.explore_page, "hub": HubPage(self),
-            "runs": self.runs_page,
+            "series": SeriesPage(self), "runs": self.runs_page,
             "personas": PersonasPage(self), "knowledge": KnowledgePage(self), "datasets": DataSetsPage(self),
             "models": self.models_page, "storage": self.storage_page, "usage": UsagePage(self),
             "system": self.system_page, "computers": self.computers_page,
@@ -1453,7 +1526,8 @@ class Window(QMainWindow):
         page = next(n for n, w in self.pages.items() if w is self.stack.currentWidget())
         prompt, files, run = self.create_page.prompt.toPlainText(), self.create_page.files, self.runs_page.run
         flow, picked = self.create_page.flow.flow, self.create_page.flow.picked
-        place = self.create_page.place.currentData()
+        models = self.create_page.models.picked
+        place, story = self.create_page.place.currentData(), self.pages["series"].series
         picture, searched = self.grab(), bool(self.models_page.job)
         self.settings_page.cancel.set()
         self.explore_page.drawing = False
@@ -1469,9 +1543,13 @@ class Window(QMainWindow):
         self.create_page.prompt.setPlainText(prompt)
         self.create_page.set_files(files)
         self.create_page.flow.choose(flow, picked)
+        self.create_page.models.choose(models)
         self.create_page.place.setCurrentIndex(max(0, self.create_page.place.findData(place)))
         if run:
             self.runs_page.open(run)
+        if story:
+            story.save()
+            self.pages["series"].open(story.id)
         self.go(page, fade=False)
         fade_from(picture, self, self.rect())
         if self.candidates and not searched:
@@ -1596,6 +1674,15 @@ class Window(QMainWindow):
         self.candidates = hub.arrange([*(c for c in self.candidates if (c.task, c.model_id) != known), candidate])
         self.models_page.found(self.candidates)
 
+    def find_models(self, task: str) -> None:
+        """Open the search at the models for a task of this app."""
+        page = self.pages["hub"]
+        known = next((c for c in self.candidates if c.task == task), None)
+        tag = atlas.tag_of(known) if known else task
+        page.tag.setCurrentIndex(max(0, page.tag.findData(tag)))
+        self.go("hub")
+        page.search()
+
     def try_model(self, candidate: Candidate, start: bool) -> None:
         request = tr("try_request", tag_name(atlas.tag_of(candidate)), candidate.model_id)
         self.go("create")
@@ -1719,20 +1806,25 @@ class Window(QMainWindow):
 
     def launch(self, request: str, files: list[Path], speed: str = "", base: str | None = None,
                steps: tuple[str, ...] = (), plan: Plan | None = None, by: str = "", flow: tuple[dict, ...] = (),
-               target: str = "") -> runs.Run | None:
-        """Queue a request. With `plan` the smart model is not asked; `by` names a sender outside the app."""
+               target: str = "", again: redo.Redo | None = None,
+               models: dict[str, str] | None = None) -> runs.Run | None:
+        """Queue a request. With `plan` the smart model is not asked; `by` names a sender outside the app. `again` is
+        an earlier run with other models."""
         if problem := hardware.runtime_problem(self.hw):
             if not by:  # somebody who is not in front of the screen would wait for ever
                 QMessageBox.warning(self, "Hugging Face Studio", tr(f"runtime_{problem}"))
             return None
-        run = runs.create(request, files, speed or self.settings.speed, by if plan else self.settings.model,
-                          self.settings.knowledge if base is None else base, steps, flow, target or "")
+        run = runs.create(request, files, speed or self.settings.speed,
+                          by if plan else self.settings.model,
+                          self.settings.knowledge if base is None else base, steps, flow, target or "", models)
         run.by = by
-        if not plan and not (self.settings.learn and experience.recall(run)) and not self.can_think():
+        if not plan and not again and not (self.settings.learn and experience.recall(run)) and not self.can_think():
             runs.delete(run)
             return None
         if plan:
             self.plans[run.id] = plan
+        if again:
+            self.redos[run.id] = again
         self.runs.insert(0, run)
         self.queue.append(run)
         if self.busy:
@@ -1749,9 +1841,9 @@ class Window(QMainWindow):
         run.created = time.time()
         connection, _ = self.smart_model()
         settings, candidates, standards = self.settings, self.candidates, dict(self.settings.standards)
-        plan = self.plans.pop(run.id, None)
+        plan, again = self.plans.pop(run.id, None), self.redos.get(run.id)
         # A known request needs no smart model, so it also works without an account or a connection.
-        learned = experience.recall(run) if settings.learn and not plan and not run.by else None
+        learned = experience.recall(run) if settings.learn and not (plan or again or run.by) else None
         ask = settings.preview and not run.by  # nobody may be there to answer when Claude sends the work
         self.called = False
 
@@ -1760,15 +1852,15 @@ class Window(QMainWindow):
             helpers = peers.online() if peers.load() else []
             # A rented computer costs money: it is an option when the user can see the plan or asked for it.
             found = peers.extend(found, [(p, s) for p, s in helpers if ask or not p.rented or p.id == run.target])
-            if plan:
+            if plan or again:
                 return found
-            standard = hub.standards(found, standards)
+            standard = hub.choices(found, standards, run.models)
             wanted = " ".join([run.request, *(s["model_id"] for s in run.flow)])
             return peers.reach(hub.offered(found, standard, wanted), found, helpers, run.target)
 
         self.job = job = Job(self, lambda emit: self.director.direct(
-            None if plan or (learned and not settings.connected()) else connect(*connection), self.hw, workers(),
-            settings.check_result, settings.share_previews, plan, learned,
+            None if plan or ((learned or again) and not settings.connected()) else connect(*connection), self.hw,
+            workers(), settings.check_result, settings.share_previews, plan, learned, again,
         ))
         self.director = runs.Director(run, lambda: job.event.emit("changed", None), peers.online, ask)
         job.event.connect(self._plan_waits)
@@ -1810,6 +1902,7 @@ class Window(QMainWindow):
     def remove(self, run: runs.Run) -> None:
         if run in self.queue:
             self.queue.remove(run)
+        self.redos.pop(run.id, None)
         self.runs.remove(run)
         runs.delete(run)
         self.runs_page.reload()
@@ -1822,10 +1915,18 @@ class Window(QMainWindow):
             self.runs_page.update_run()
         self.runs_page.reload()
         self._status()
-        experience.learn(run, self.hw)
+        again = self.redos.pop(run.id, None)
+        prefer = again.prefer if again and run.state == "done" else {}
+        experience.learn(run, self.hw, plans=not again or bool(prefer))
+        if prefer:
+            for job, (task, before, now) in prefer.items():
+                self.settings.standards[job] = now
+                experience.prefer(task, before, now)
+            self.settings.save()
         if run.state == "done":
             favorites.remember(run)
-            self.notify(f"{run.title}: {tr('state_done')}")
+            names = ", ".join(now.split("/")[-1] for _, _, now in prefer.values())
+            self.notify(f"{run.title}: {tr('state_done')}" + (f"  ·  {tr('swap_kept', names)}" if names else ""))
             QApplication.alert(self)
         if self.settings.notify and run.state in ("done", "failed"):
             text = (run.answer or run.error).replace("*", "").replace("#", "").strip().split("\n")[0]
@@ -1843,6 +1944,8 @@ class Window(QMainWindow):
             if box.clickedButton() is manage:
                 QDesktopServices.openUrl(QUrl(auth.ChatGPT.USAGE_URL))
         self.models_page.search()  # what is installed has changed
+        if episode := self.episodes.pop(run.id, None):
+            self.pages["series"].ended(run, *episode)
         self._next()
 
     # --- Other computers on the local network ---
