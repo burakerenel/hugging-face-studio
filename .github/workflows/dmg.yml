@@ -1,0 +1,40 @@
+name: Build macOS DMG
+# A new tag v* builds the disk image and attaches it to the release of that tag (made here if there is none yet).
+# For a release that exists already, run this workflow by hand with its tag, such as v0.2.1.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the release to attach the DMG to, such as v0.2.1"
+        required: true
+permissions:
+  contents: write
+jobs:
+  dmg:
+    runs-on: macos-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # The build script of this commit packs the app as it was at the tag, which may be older than the script.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install PySide6
+      - run: python scripts/build_dmg.py --ref "refs/tags/$TAG"
+      - name: Attach to the release
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+          gh release upload "$TAG" dist/*.dmg --clobber
+      - name: Explain the macOS warning in the release notes, once
+        run: |
+          gh release view "$TAG" --json body -q .body > notes.md
+          if ! grep -q "Open Anyway" notes.md; then
+            printf '\n' >> notes.md && cat scripts/macos/release-note.md >> notes.md
+            gh release edit "$TAG" --notes-file notes.md
+          fi
